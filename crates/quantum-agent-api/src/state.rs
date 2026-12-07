@@ -1,5 +1,6 @@
 //! Shared server state, its configuration, and the operations several routes use.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -541,23 +542,86 @@ impl AppState {
     /// Enable or disable a known graph after serve. Returns whether the flag changed.
     /// Unknown ids, factory errors, and metadata errors do not return success.
     pub async fn set_graph_active(&self, graph_id: &str, active: bool) -> ApiResult<bool> {
+        Ok(self.set_graphs_active(&[graph_id], active).await?[0])
+    }
+
+    /// Prepare all requested graphs before changing any active state. A failed
+    /// activation leaves every graph at its prior active state.
+    pub async fn set_graphs_active(
+        &self,
+        graph_ids: &[&str],
+        active: bool,
+    ) -> ApiResult<Vec<bool>> {
         let _guard = self.graph_activation.lock().await;
-        if !self.graphs.is_known(graph_id) {
-            return Err(ApiError::not_found(format!("Graph '{graph_id}' not found")));
+        let mut seen = HashSet::new();
+        for graph_id in graph_ids {
+            if !seen.insert(*graph_id) {
+                return Err(ApiError::bad_request(format!("duplicate graph {graph_id}")));
+            }
+            if !self.graphs.is_known(graph_id) {
+                return Err(self.graph_not_found(graph_id));
+            }
         }
-        if self.graphs.is_active(graph_id) == active {
-            return Ok(false);
-        }
+        let changed: Vec<_> = graph_ids
+            .iter()
+            .map(|graph_id| self.graphs.is_active(graph_id) != active)
+            .collect();
         if active {
-            self.graphs
-                .prepare(graph_id)
-                .map_err(|e| ApiError::unprocessable(e.repr()))?;
-            self.ensure_default_assistant(graph_id).await?;
-            self.graphs.set_active(graph_id, true);
-        } else {
-            self.graphs.set_active(graph_id, false);
+            for (graph_id, needs_change) in graph_ids.iter().zip(&changed) {
+                if !needs_change {
+                    continue;
+                }
+                self.graphs.prepare(graph_id).map_err(|error| {
+                    ApiError::internal(format!("graph {graph_id}: {}", error.repr()))
+                })?;
+                let id = default_assistant_id(graph_id);
+                let description = self.graph_descriptions.get(*graph_id).cloned();
+                if let Some(existing) = self.meta.assistant_get(&id).await? {
+                    if existing.graph_id != *graph_id
+                        || existing.metadata.get("created_by").and_then(Value::as_str)
+                            != Some("system")
+                    {
+                        return Err(ApiError::internal(format!(
+                            "default assistant ID for graph {graph_id} belongs to another record"
+                        )));
+                    }
+                    if existing.description != description {
+                        let updated = self
+                            .meta
+                            .assistant_update(&id, &mut |assistant: &mut Assistant| {
+                                assistant.description = description.clone();
+                                true
+                            })
+                            .await?;
+                        if updated.is_none() {
+                            return Err(ApiError::conflict(format!(
+                                "default assistant for graph {graph_id} disappeared during activation"
+                            )));
+                        }
+                    }
+                } else {
+                    let mut metadata = Map::new();
+                    metadata.insert("created_by".into(), json!("system"));
+                    let assistant = new_assistant(
+                        id,
+                        (*graph_id).into(),
+                        json!({}),
+                        json!({}),
+                        metadata,
+                        (*graph_id).into(),
+                        description,
+                    );
+                    let version = assistant.current_version();
+                    self.meta.assistant_create(assistant, vec![version]).await?;
+                }
+            }
         }
-        Ok(true)
+        for (graph_id, needs_change) in graph_ids.iter().zip(&changed) {
+            if *needs_change {
+                self.graphs.set_active(graph_id, active);
+            }
+        }
+        Ok(changed)
     }
 
     /// True when `assistant` is the stored system default of a known inactive graph.
