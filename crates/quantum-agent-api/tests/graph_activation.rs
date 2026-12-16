@@ -16,9 +16,34 @@ use quantum_agent::errors::fail;
 use quantum_agent::graph::{NodeOpts, SubCheckpointer};
 use quantum_agent::prelude::*;
 use quantum_agent_api::launch::Setup;
+use quantum_agent_api::meta::{DefaultAssistantChange, MetaStore};
+use quantum_agent_api::state::new_assistant;
 use quantum_agent_api::{App, ServerConfig};
 use serde_json::{Map, Value, json};
 use tower::ServiceExt;
+
+async fn assert_default_batch_atomic(meta: &dyn MetaStore) {
+    let id = format!("batch-{}", uuid::Uuid::new_v4());
+    let seed = new_assistant(id.clone(), "core".into(), json!({}), json!({}), Map::new(), "seed".into(), Some("before".into()));
+    meta.assistant_create(seed.clone(), vec![seed.current_version()]).await.unwrap();
+    let before = meta.assistant_versions(&id, &|_| true).await.unwrap().unwrap();
+    let changes = vec![
+        DefaultAssistantChange::SetDescription {
+            id: id.clone(), expected_version: seed.version,
+            expected_created_at: seed.created_at.clone(), description: Some("after".into()),
+        },
+        DefaultAssistantChange::Create(seed.clone()),
+    ];
+    assert!(meta.assistant_apply_batch(changes).await.is_err());
+    let unchanged = meta.assistant_get(&id).await.unwrap().unwrap();
+    assert_eq!((unchanged.version, unchanged.description), (seed.version, seed.description.clone()));
+    assert_eq!(meta.assistant_versions(&id, &|_| true).await.unwrap().unwrap().len(), before.len());
+}
+
+#[tokio::test]
+async fn memory_default_assistant_batch_rolls_back_all_versions() {
+    assert_default_batch_atomic(&quantum_agent_api::meta::InMemoryMeta::default()).await;
+}
 
 fn counter(
     name: &'static str,
