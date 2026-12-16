@@ -159,12 +159,8 @@ pub async fn update(State(app): State<App>, who: ReqAuth, Path(id): Path<String>
     let metadata = value.get("metadata").and_then(Value::as_object);
     let (name, description) = (field_str(&b, "name"), field_str(&b, "description"));
     let _activation_guard = app.graph_activation.lock().await;
-    let forbidden_default_change = description.is_none() || graph_id.is_some() || config_context.is_some() || metadata.is_some() || name.is_some();
-    if forbidden_default_change
-        && app.meta.assistant_get(&id).await?.as_ref().is_some_and(|assistant| app.active_system_default_assistant(assistant) && passes(&assistant.metadata, filter.as_ref()))
-    {
-        return Err(ApiError::conflict(format!("active default assistant {id} only accepts description updates")));
-    }
+    let forbidden_default_change = description.is_none() || graph_id.is_some() || config_context.is_some() || metadata.is_some_and(|m| !m.is_empty()) || name.is_some();
+    let mut denied_default = false;
     let updated = app
         .meta
         .assistant_update(&id, &mut |a: &mut Assistant| {
@@ -172,6 +168,7 @@ pub async fn update(State(app): State<App>, who: ReqAuth, Path(id): Path<String>
                 return false;
             }
             if app.active_system_default_assistant(a) && forbidden_default_change {
+                denied_default = true;
                 return false;
             }
             if let Some(g) = graph_id {
@@ -192,8 +189,12 @@ pub async fn update(State(app): State<App>, who: ReqAuth, Path(id): Path<String>
             }
             true
         })
-        .await?
-        .ok_or_else(|| assistant_missing(&app, &id, ApiError::not_found(format!("Assistant {id} not found"))))?;
+        .await?;
+    let updated = match updated {
+        Some(updated) => updated,
+        None if denied_default => return Err(ApiError::conflict(format!("active default assistant {id} only accepts description updates"))),
+        None => return Err(assistant_missing(&app, &id, ApiError::not_found(format!("Assistant {id} not found")))),
+    };
     Ok(ok(as_answer(&app, updated.to_json())))
 }
 
@@ -268,11 +269,17 @@ pub async fn set_latest(State(app): State<App>, who: ReqAuth, Path(id): Path<Str
     let version = field_i64(&b, "version", 0);
     let (filter, _) = app.authorize(&who, "assistants", "update", json!({"assistant_id": id, "version": version})).await?;
     let _activation_guard = app.graph_activation.lock().await;
-    if app.meta.assistant_get(&id).await?.as_ref().is_some_and(|assistant| app.active_system_default_assistant(assistant) && passes(&assistant.metadata, filter.as_ref())) {
-        return Err(ApiError::conflict(format!("active default assistant {id} cannot restore a version")));
-    }
-    match app.meta.assistant_set_latest(&id, version, &|a: &Assistant| !app.hidden_default_assistant(a) && passes(&a.metadata, filter.as_ref())).await? {
+    let denied_default = std::sync::atomic::AtomicBool::new(false);
+    match app.meta.assistant_set_latest(&id, version, &|a: &Assistant| {
+        if app.active_system_default_assistant(a) && passes(&a.metadata, filter.as_ref()) {
+            denied_default.store(true, std::sync::atomic::Ordering::Relaxed);
+            false
+        } else {
+            !app.hidden_default_assistant(a) && passes(&a.metadata, filter.as_ref())
+        }
+    }).await? {
         SetLatest::Set(a) => Ok(ok(as_answer(&app, a.to_json()))),
+        SetLatest::NoAssistant if denied_default.load(std::sync::atomic::Ordering::Relaxed) => Err(ApiError::conflict(format!("active default assistant {id} cannot restore a version"))),
         SetLatest::NoAssistant => Err(app.worded(ApiError::not_found(format!("Assistant {id} not found")), || format!("assistant {id} version {version} not found"))),
         SetLatest::NoVersion => Err(app.worded(ApiError::not_found(format!("Version {version} not found for assistant {id}")), || format!("assistant {id} version {version} not found"))),
     }
