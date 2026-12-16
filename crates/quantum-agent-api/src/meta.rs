@@ -272,7 +272,7 @@ pub trait MetaStore: Send + Sync {
     /// Store a new assistant with its versions, oldest first: a created assistant's is its
     /// current one ([`Assistant::current_version`]), a restored one's every saved version.
     async fn assistant_create(&self, a: Assistant, versions: Vec<AssistantVersion>) -> DbResult<()>;
-    /// Apply default-assistant creation and description changes as one durable unit.
+    /// Apply default-assistant creation and description changes as one atomic unit.
     /// A stale expected version or an occupied create ID aborts the whole batch.
     async fn assistant_apply_batch(&self, changes: Vec<DefaultAssistantChange>) -> DbResult<()>;
     /// Apply `f` to the stored assistant and store the result as its new version, one past the
