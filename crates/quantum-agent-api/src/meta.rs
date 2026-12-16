@@ -17,6 +17,18 @@ use crate::model::{
     Assistant, AssistantVersion, Cron, Run, RunStatus, Thread, ThreadStatus, contains,
 };
 
+/// A version-conditional change to a system default assistant during graph activation.
+#[derive(Clone, Debug)]
+pub enum DefaultAssistantChange {
+    Create(Assistant),
+    SetDescription {
+        id: String,
+        expected_version: i64,
+        expected_created_at: String,
+        description: Option<String>,
+    },
+}
+
 /// A connection pool's gauges (`/metrics`, the reference's `lg_api_pg_pool_*`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PoolStatus {
@@ -260,6 +272,9 @@ pub trait MetaStore: Send + Sync {
     /// Store a new assistant with its versions, oldest first: a created assistant's is its
     /// current one ([`Assistant::current_version`]), a restored one's every saved version.
     async fn assistant_create(&self, a: Assistant, versions: Vec<AssistantVersion>) -> DbResult<()>;
+    /// Apply default-assistant creation and description changes as one durable unit.
+    /// A stale expected version or an occupied create ID aborts the whole batch.
+    async fn assistant_apply_batch(&self, changes: Vec<DefaultAssistantChange>) -> DbResult<()>;
     /// Apply `f` to the stored assistant and store the result as its new version, one past the
     /// highest stored, updated now: the updated record; `None` (nothing written) when the
     /// assistant does not exist or `f` returns `false`.
@@ -691,6 +706,7 @@ pub struct InMemoryMeta {
     crons: Mutex<IndexMap<String, Cron>>,
 }
 
+#[derive(Clone)]
 struct StoredAssistant {
     a: Assistant,
     versions: Vec<AssistantVersion>,
@@ -786,6 +802,40 @@ impl MetaStore for InMemoryMeta {
 
     async fn assistant_create(&self, a: Assistant, versions: Vec<AssistantVersion>) -> DbResult<()> {
         self.assistants.lock().unwrap().insert(a.assistant_id.clone(), StoredAssistant { a, versions });
+        Ok(())
+    }
+
+    async fn assistant_apply_batch(&self, changes: Vec<DefaultAssistantChange>) -> DbResult<()> {
+        let mut stored = self.assistants.lock().unwrap();
+        let mut next = stored.clone();
+        for change in changes {
+            match change {
+                DefaultAssistantChange::Create(a) => {
+                    if next.contains_key(&a.assistant_id) {
+                        return Err(DbError::new("default assistant changed during activation", false));
+                    }
+                    next.insert(a.assistant_id.clone(), StoredAssistant {
+                        versions: vec![a.current_version()], a,
+                    });
+                }
+                DefaultAssistantChange::SetDescription { id, expected_version, expected_created_at, description } => {
+                    let Some(record) = next.get_mut(&id) else {
+                        return Err(DbError::new("default assistant disappeared during activation", false));
+                    };
+                    if record.a.version != expected_version || record.a.created_at != expected_created_at {
+                        return Err(DbError::new("default assistant changed during activation", false));
+                    }
+                    if record.a.description != description {
+                        record.a.description = description;
+                        record.a.version = record.versions.iter().map(|v| v.version).max().unwrap_or(0)
+                            .checked_add(1).ok_or_else(|| DbError::new("assistant version exhausted", false))?;
+                        record.a.updated_at = crate::model::now();
+                        record.versions.push(record.a.current_version());
+                    }
+                }
+            }
+        }
+        *stored = next;
         Ok(())
     }
 

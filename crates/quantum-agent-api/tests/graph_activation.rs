@@ -15,13 +15,50 @@ use quantum_agent::errors::{Fail, fail};
 use quantum_agent::graph::Graph;
 use quantum_agent_api::{
     App, AppState, CompileOverrides, GraphFactory, ServerConfig, api, launch::Setup,
-    state::default_assistant_id,
+    meta::{DefaultAssistantChange, MetaStore},
+    state::{default_assistant_id, new_assistant},
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tower::ServiceExt;
 
 #[path = "../src/testing.rs"]
 mod testing;
+
+async fn assert_default_batch_atomic(meta: &dyn MetaStore) {
+    let id = format!("batch-{}", uuid::Uuid::new_v4());
+    let seed = new_assistant(id.clone(), "graph".into(), json!({}), json!({}), Map::new(), "seed".into(), Some("before".into()));
+    meta.assistant_create(seed.clone(), vec![seed.current_version()]).await.unwrap();
+    let before_versions = meta.assistant_versions(&id, &|_| true).await.unwrap().unwrap();
+    let changes = vec![
+        DefaultAssistantChange::SetDescription {
+            id: id.clone(), expected_version: seed.version,
+            expected_created_at: seed.created_at.clone(), description: Some("after".into()),
+        },
+        DefaultAssistantChange::Create(seed.clone()),
+    ];
+    assert!(meta.assistant_apply_batch(changes).await.is_err());
+    let unchanged = meta.assistant_get(&id).await.unwrap().unwrap();
+    assert_eq!((unchanged.version, unchanged.description), (seed.version, seed.description.clone()));
+    assert_eq!(meta.assistant_versions(&id, &|_| true).await.unwrap().unwrap().len(), before_versions.len());
+
+    meta.assistant_apply_batch(vec![DefaultAssistantChange::SetDescription {
+        id: id.clone(), expected_version: seed.version,
+        expected_created_at: seed.created_at.clone(), description: Some("after".into()),
+    }]).await.unwrap();
+    let updated = meta.assistant_get(&id).await.unwrap().unwrap();
+    assert_eq!(updated.description.as_deref(), Some("after"));
+    assert_eq!(meta.assistant_versions(&id, &|_| true).await.unwrap().unwrap().len(), before_versions.len() + 1);
+    meta.assistant_apply_batch(vec![DefaultAssistantChange::SetDescription {
+        id: id.clone(), expected_version: updated.version,
+        expected_created_at: updated.created_at, description: Some("after".into()),
+    }]).await.unwrap();
+    assert_eq!(meta.assistant_versions(&id, &|_| true).await.unwrap().unwrap().len(), before_versions.len() + 1);
+}
+
+#[tokio::test]
+async fn memory_default_assistant_batch_rolls_back_all_versions() {
+    assert_default_batch_atomic(&quantum_agent_api::meta::InMemoryMeta::default()).await;
+}
 
 async fn request(
     router: &Router,
@@ -269,6 +306,7 @@ async fn postgres_search_paginates_after_hiding_disabled_default() {
         .unwrap();
     let uri = format!("{}/{name}", admin.rsplit_once('/').unwrap().0);
     let app = AppState::new(ServerConfig::postgres(setup.graphs, &uri, 8).await.unwrap()).await;
+    assert_default_batch_atomic(app.meta.as_ref()).await;
     let controls = Router::new().route("/control/{graph}/{state}", post(toggle));
     let router = api::router(app.clone(), Some(controls));
 

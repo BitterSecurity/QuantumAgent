@@ -13,7 +13,7 @@ use quantum_agent::store::memory::InMemoryStore;
 use serde_json::{Map, Value, json};
 
 use crate::error::{ApiError, ApiResult};
-use crate::meta::{InMemoryMeta, MetaStore};
+use crate::meta::{DefaultAssistantChange, InMemoryMeta, MetaStore};
 use crate::model::{Assistant, now};
 use crate::registry::GraphRegistry;
 use crate::runs::RunManager;
@@ -531,6 +531,7 @@ impl AppState {
             .map(|graph_id| self.graphs.is_active(graph_id) != active)
             .collect();
         if active {
+            let mut changes = Vec::new();
             for (graph_id, needs_change) in graph_ids.iter().zip(&changed) {
                 if !needs_change {
                     continue;
@@ -555,18 +556,12 @@ impl AppState {
                         )));
                     }
                     if existing.description != description {
-                        let updated = self
-                            .meta
-                            .assistant_update(&id, &mut |assistant: &mut Assistant| {
-                                assistant.description = description.clone();
-                                true
-                            })
-                            .await?;
-                        if updated.is_none() {
-                            return Err(ApiError::conflict(format!(
-                                "default assistant for graph {graph_id} disappeared during activation"
-                            )));
-                        }
+                        changes.push(DefaultAssistantChange::SetDescription {
+                            id,
+                            expected_version: existing.version,
+                            expected_created_at: existing.created_at,
+                            description,
+                        });
                     }
                 } else {
                     let mut metadata = Map::new();
@@ -580,10 +575,10 @@ impl AppState {
                         (*graph_id).into(),
                         description,
                     );
-                    let version = assistant.current_version();
-                    self.meta.assistant_create(assistant, vec![version]).await?;
+                    changes.push(DefaultAssistantChange::Create(assistant));
                 }
             }
+            self.meta.assistant_apply_batch(changes).await?;
         }
         for (graph_id, needs_change) in graph_ids.iter().zip(&changed) {
             if *needs_change {

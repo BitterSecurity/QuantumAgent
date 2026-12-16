@@ -644,6 +644,16 @@ impl MetaStore for EncryptedMeta {
         versions.iter_mut().for_each(|v| self.enc.encrypt_assistant_version(v));
         self.inner.assistant_create(a, versions).await
     }
+    async fn assistant_apply_batch(&self, changes: Vec<crate::meta::DefaultAssistantChange>) -> DbResult<()> {
+        let changes = changes.into_iter().map(|change| match change {
+            crate::meta::DefaultAssistantChange::Create(mut assistant) => {
+                self.enc.encrypt_assistant(&mut assistant);
+                crate::meta::DefaultAssistantChange::Create(assistant)
+            }
+            other => other,
+        }).collect();
+        self.inner.assistant_apply_batch(changes).await
+    }
     async fn assistant_update(&self, id: &str, f: ModifyIf<'_, Assistant>) -> DbResult<Option<Assistant>> {
         let enc = self.enc.clone();
         let mut wrapped = |a: &mut Assistant| {
