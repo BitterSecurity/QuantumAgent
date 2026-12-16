@@ -34,7 +34,7 @@ async fn assert_default_batch_atomic(meta: &dyn MetaStore) {
             id: id.clone(), expected_version: seed.version,
             expected_created_at: seed.created_at.clone(), description: Some("after".into()),
         },
-        DefaultAssistantChange::Create(seed.clone()),
+        DefaultAssistantChange::Create(Box::new(seed.clone())),
     ];
     assert!(meta.assistant_apply_batch(changes).await.is_err());
     let unchanged = meta.assistant_get(&id).await.unwrap().unwrap();

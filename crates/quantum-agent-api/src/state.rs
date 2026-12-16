@@ -575,7 +575,7 @@ impl AppState {
                         (*graph_id).into(),
                         description,
                     );
-                    changes.push(DefaultAssistantChange::Create(assistant));
+                    changes.push(DefaultAssistantChange::Create(Box::new(assistant)));
                 }
             }
             self.meta.assistant_apply_batch(changes).await?;
