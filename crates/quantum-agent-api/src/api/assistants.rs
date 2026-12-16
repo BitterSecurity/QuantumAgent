@@ -53,6 +53,9 @@ pub async fn create(State(app): State<App>, who: ReqAuth, body: Bytes) -> ApiRes
         return Err(app.graph_not_found(&graph_id));
     }
     if let Some(existing) = app.meta.assistant_get(&id).await? {
+        if app.hidden_default_assistant(&existing) {
+            return Err(ApiError::conflict(format!("Assistant {id} already exists")));
+        }
         if field_str(&b, "if_exists") == Some("do_nothing") && passes(&existing.metadata, filter.as_ref()) {
             return Ok(ok(as_answer(&app, existing.to_json())));
         }
@@ -79,6 +82,7 @@ async fn assistant_query(app: &App, who: &ReqAuth, b: &Map<String, Value>) -> Ap
     Ok(AssistantQuery {
         metadata: value.get("metadata").filter(|m| m.as_object().is_some_and(|m| !m.is_empty())).cloned(),
         graph_id: field_str(b, "graph_id").map(String::from),
+        hidden_assistant_ids: app.hidden_default_assistant_ids(),
         name: field_str(b, "name").map(String::from),
         auth,
         sort_by: field_str(b, "sort_by").unwrap_or("created_at").to_string(),
@@ -123,7 +127,7 @@ fn assistant_uuid(id: &str) -> ApiResult<()> {
 async fn authorized(app: &App, who: &ReqAuth, id: &str, action: &str) -> ApiResult<Option<Assistant>> {
     assistant_uuid(id)?;
     let (filter, _) = app.authorize(who, "assistants", action, json!({"assistant_id": id})).await?;
-    Ok(app.meta.assistant_get(id).await?.filter(|a| passes(&a.metadata, filter.as_ref())))
+    Ok(app.meta.assistant_get(id).await?.filter(|a| !app.hidden_default_assistant(a) && passes(&a.metadata, filter.as_ref())))
 }
 
 fn assistant_missing(app: &App, id: &str, dev_error: ApiError) -> ApiError {
@@ -154,10 +158,17 @@ pub async fn update(State(app): State<App>, who: ReqAuth, Path(id): Path<String>
     let config_context = (field(&b, "config").is_some() || field(&b, "context").is_some()).then(|| sync_config_context(field(&b, "config"), field(&b, "context")));
     let metadata = value.get("metadata").and_then(Value::as_object);
     let (name, description) = (field_str(&b, "name"), field_str(&b, "description"));
+    let _activation_guard = app.graph_activation.lock().await;
+    let forbidden_default_change = description.is_none() || graph_id.is_some() || config_context.is_some() || metadata.is_some_and(|m| !m.is_empty()) || name.is_some();
+    let mut denied_default = false;
     let updated = app
         .meta
         .assistant_update(&id, &mut |a: &mut Assistant| {
-            if !passes(&a.metadata, filter.as_ref()) {
+            if app.hidden_default_assistant(a) || !passes(&a.metadata, filter.as_ref()) {
+                return false;
+            }
+            if app.active_system_default_assistant(a) && forbidden_default_change {
+                denied_default = true;
                 return false;
             }
             if let Some(g) = graph_id {
@@ -178,8 +189,12 @@ pub async fn update(State(app): State<App>, who: ReqAuth, Path(id): Path<String>
             }
             true
         })
-        .await?
-        .ok_or_else(|| assistant_missing(&app, &id, ApiError::not_found(format!("Assistant {id} not found"))))?;
+        .await?;
+    let updated = match updated {
+        Some(updated) => updated,
+        None if denied_default => return Err(ApiError::conflict(format!("active default assistant {id} only accepts description updates"))),
+        None => return Err(assistant_missing(&app, &id, ApiError::not_found(format!("Assistant {id} not found")))),
+    };
     Ok(ok(as_answer(&app, updated.to_json())))
 }
 
@@ -190,6 +205,7 @@ const CANCEL_IN_FLIGHT_FAILED: &str = "failed to cancel in-flight runs for assis
 /// cancelled (`interrupt`, as upstream's); with `delete_threads`, also the threads whose
 /// `metadata.assistant_id` is the assistant (those the request may delete).
 pub async fn delete(State(app): State<App>, who: ReqAuth, Path(id): Path<String>, Query(q): Query<HashMap<String, String>>) -> ApiResult<Response> {
+    let activation_guard = app.graph_activation.lock().await;
     let not_found = || assistant_missing(&app, &id, ApiError::not_found(format!("Assistant with ID {id} not found")));
     let failed = || format!("failed to delete assistant {id}");
     let a = authorized(&app, &who, &id, "delete").await.map_err(|e| e.as_failure_of(failed))?;
@@ -198,9 +214,13 @@ pub async fn delete(State(app): State<App>, who: ReqAuth, Path(id): Path<String>
         None if app.meta.assistant_get(&id).await.map_err(|e| ApiError::from(e).as_failure_of(failed))?.is_some() => return Err(not_found()),
         None => id.clone(),
     };
+    if a.as_ref().is_some_and(|assistant| app.active_system_default_assistant(assistant)) {
+        return Err(ApiError::conflict(format!("active default assistant {real} cannot be deleted")));
+    }
     if !app.meta.assistant_delete(&real).await.during(failed)? {
         return Err(not_found());
     }
+    drop(activation_guard);
     let reason = format!("assistant {real} was deleted");
     for r in &app.meta.assistant_runs_in_flight(&real).await.during(|| CANCEL_IN_FLIGHT_FAILED.into())? {
         crate::runs::cancel_run(&app, r, "interrupt", &reason).await;
@@ -228,7 +248,7 @@ pub async fn versions(State(app): State<App>, who: ReqAuth, Path(id): Path<Strin
     let (filter, _) = app.authorize(&who, "assistants", "read", json!({"assistant_id": id})).await?;
     let versions = app
         .meta
-        .assistant_versions(&id, &|a: &Assistant| passes(&a.metadata, filter.as_ref()))
+        .assistant_versions(&id, &|a: &Assistant| !app.hidden_default_assistant(a) && passes(&a.metadata, filter.as_ref()))
         .await?
         .ok_or_else(|| app.worded(ApiError::not_found_generic(), || format!("Assistant {id} not found")))?;
     let md = field(&b, "metadata").cloned();
@@ -248,8 +268,18 @@ pub async fn set_latest(State(app): State<App>, who: ReqAuth, Path(id): Path<Str
     let b = body_valid(&body, "AssistantVersionChange")?;
     let version = field_i64(&b, "version", 0);
     let (filter, _) = app.authorize(&who, "assistants", "update", json!({"assistant_id": id, "version": version})).await?;
-    match app.meta.assistant_set_latest(&id, version, &|a: &Assistant| passes(&a.metadata, filter.as_ref())).await? {
+    let _activation_guard = app.graph_activation.lock().await;
+    let denied_default = std::sync::atomic::AtomicBool::new(false);
+    match app.meta.assistant_set_latest(&id, version, &|a: &Assistant| {
+        if app.active_system_default_assistant(a) && passes(&a.metadata, filter.as_ref()) {
+            denied_default.store(true, std::sync::atomic::Ordering::Relaxed);
+            false
+        } else {
+            !app.hidden_default_assistant(a) && passes(&a.metadata, filter.as_ref())
+        }
+    }).await? {
         SetLatest::Set(a) => Ok(ok(as_answer(&app, a.to_json()))),
+        SetLatest::NoAssistant if denied_default.load(std::sync::atomic::Ordering::Relaxed) => Err(ApiError::conflict(format!("active default assistant {id} cannot restore a version"))),
         SetLatest::NoAssistant => Err(app.worded(ApiError::not_found(format!("Assistant {id} not found")), || format!("assistant {id} version {version} not found"))),
         SetLatest::NoVersion => Err(app.worded(ApiError::not_found(format!("Version {version} not found for assistant {id}")), || format!("assistant {id} version {version} not found"))),
     }

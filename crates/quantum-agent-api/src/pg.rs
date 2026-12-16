@@ -18,7 +18,7 @@ use tokio_postgres::Socket;
 use crate::tls::connect_tls_one;
 
 use crate::jsonfmt::dumps;
-use crate::meta::{AssistantQuery, Claim, DbError, DbResult, During, MetaStore, Modify, ModifyIf, SetLatest, ThreadQuery, Visible};
+use crate::meta::{AssistantQuery, Claim, DbError, DbResult, DefaultAssistantChange, During, MetaStore, Modify, ModifyIf, SetLatest, ThreadQuery, Visible};
 use crate::model::{Assistant, AssistantVersion, Cron, Run, RunStatus, Thread};
 
 macro_rules! thread_rec {
@@ -1170,6 +1170,7 @@ impl PgMeta {
 const ASSISTANT_GET: &str = "SELECT COALESCE(doc, data::json) FROM lgs_assistant WHERE assistant_id = $1";
 const ASSISTANT_UPSERT: &str =
     "INSERT INTO lgs_assistant (assistant_id, data) VALUES ($1, $2::text::jsonb) ON CONFLICT (assistant_id) DO UPDATE SET data = EXCLUDED.data, doc = NULL";
+const ASSISTANT_INSERT: &str = "INSERT INTO lgs_assistant (assistant_id, data) VALUES ($1, $2::text::jsonb)";
 const ASSISTANT_UPDATE: &str = "UPDATE lgs_assistant SET data = $2::text::jsonb, doc = NULL WHERE assistant_id = $1";
 const VERSION_INSERT: &str = "INSERT INTO lgs_assistant_version (assistant_id, version, data) VALUES ($1, $2, $3::text::jsonb)";
 const VERSION_INSERT_NEW: &str = "INSERT INTO lgs_assistant_version (assistant_id, version, data) VALUES ($1, $2, $3::text::jsonb) ON CONFLICT DO NOTHING";
@@ -1322,6 +1323,42 @@ impl MetaStore for PgMeta {
     async fn assistant_create(&self, a: Assistant, versions: Vec<AssistantVersion>) -> DbResult<()> {
         let id = &a.assistant_id;
         retrying!("assistant_create", self.assistant_create_once(&a, &versions).await).during(|| format!("failed to insert assistant into database: {id}"))
+    }
+
+    async fn assistant_apply_batch(&self, changes: Vec<DefaultAssistantChange>) -> DbResult<()> {
+        let mut client = self.acquire().await?;
+        let tx = client.transaction().await?;
+        for change in changes {
+            match change {
+                DefaultAssistantChange::Create(assistant) => {
+                    let id = &assistant.assistant_id;
+                    step(&tx, ASSISTANT_INSERT, &[id, &dumps(&assistant)], || format!("failed to create default assistant {id}")).await?;
+                    let version = assistant.current_version();
+                    step(&tx, VERSION_INSERT, &[id, &(version.version as i32), &dumps(&version)], || format!("failed to create default assistant version {id}")).await?;
+                }
+                DefaultAssistantChange::SetDescription { id, expected_version, expected_created_at, description } => {
+                    let row = step(&tx, "SELECT COALESCE(doc, data::json) FROM lgs_assistant WHERE assistant_id = $1 FOR UPDATE", &[&id], || format!("failed to lock default assistant {id}")).await?.pop();
+                    let Some(mut assistant) = row.and_then(|row| from_json::<Assistant>(row.get(0))) else {
+                        return Err(DbError::new("default assistant disappeared during activation", false));
+                    };
+                    if assistant.version != expected_version || assistant.created_at != expected_created_at {
+                        return Err(DbError::new("default assistant changed during activation", false));
+                    }
+                    if assistant.description != description {
+                        let max = step(&tx, "SELECT COALESCE(MAX(version), 0) FROM lgs_assistant_version WHERE assistant_id = $1", &[&id], || format!("failed to read default assistant version {id}")).await?;
+                        assistant.version = i64::from(max[0].get::<_, i32>(0)).checked_add(1)
+                            .ok_or_else(|| DbError::new("assistant version exhausted", false))?;
+                        assistant.description = description;
+                        assistant.updated_at = crate::model::now();
+                        let version = assistant.current_version();
+                        step(&tx, VERSION_INSERT, &[&id, &(version.version as i32), &dumps(&version)], || format!("failed to create default assistant version {id}")).await?;
+                        step(&tx, ASSISTANT_UPDATE, &[&id, &dumps(&assistant)], || format!("failed to update default assistant {id}")).await?;
+                    }
+                }
+            }
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     async fn assistant_update(&self, id: &str, f: ModifyIf<'_, Assistant>) -> DbResult<Option<Assistant>> {
@@ -1881,6 +1918,10 @@ fn assistant_where(q: &AssistantQuery) -> (String, Vec<Value>) {
     if let Some(g) = &q.graph_id {
         params.push(Value::String(g.clone()));
         w.push(format!("data->>'graph_id' = ${}::text", params.len()));
+    }
+    if !q.hidden_assistant_ids.is_empty() {
+        params.push(Value::Array(q.hidden_assistant_ids.iter().cloned().map(Value::String).collect()));
+        w.push(format!("(data->>'assistant_id' = ANY(ARRAY(SELECT jsonb_array_elements_text(${}::jsonb))) AND data->'metadata'->>'created_by' = 'system') IS NOT TRUE", params.len()));
     }
     if let Some(n) = &q.name {
         params.push(Value::String(n.to_lowercase()));

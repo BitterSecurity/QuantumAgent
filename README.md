@@ -255,6 +255,7 @@ These results compare Python LangGraph with an earlier Rust runtime from which Q
 | `examples/` | `graph/`: runnable graphs, tools, persistence, and streaming; `harness/`: agents built with `create_quantum_agent`; `fs-agent/`: a file agent compared with its Deep Agents twin |
 | `templates/` | Agent project templates that `quantum-agent new` copies |
 | [`docs/RUNTIME_ARCHITECTURE.md`](docs/RUNTIME_ARCHITECTURE.md) | Runtime code map and LangGraph compatibility limits |
+| [`docs/GRAPH_ACTIVATION.md`](docs/GRAPH_ACTIVATION.md) | Process-scoped activation of known optional API graphs |
 | [`benchmarks/`](benchmarks/README.md) | Server load benchmark, recorded LangGraph comparison, and checkpoint backend measurements |
 | `tools/check.sh` | Local verification script, with the crate layers in `tools/layers.toml` |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Contribution and local test guidance |
