@@ -538,6 +538,11 @@ impl AppState {
                 self.graphs.prepare(graph_id).map_err(|error| {
                     ApiError::internal(format!("graph {graph_id}: {}", error.repr()))
                 })?;
+            }
+            for (graph_id, needs_change) in graph_ids.iter().zip(&changed) {
+                if !needs_change {
+                    continue;
+                }
                 let id = default_assistant_id(graph_id);
                 let description = self.graph_descriptions.get(*graph_id).cloned();
                 if let Some(existing) = self.meta.assistant_get(&id).await? {
