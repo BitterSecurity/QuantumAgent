@@ -86,6 +86,25 @@ async fn request(
     (status, value)
 }
 
+async fn assert_active_default_is_protected(router: &Router, app: &App, id: &str) {
+    let path = format!("/assistants/{id}");
+    let (status, _) = request(router, "DELETE", &path, None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    for body in [json!({"name":"renamed"}), json!({"graph_id":"plugin"}), json!({"metadata":{"created_by":"user"}}), json!({})] {
+        let (status, _) = request(router, "PATCH", &path, Some(body)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    let (status, _) = request(router, "POST", &format!("{path}/latest"), Some(json!({"version":1}))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, patched) = request(router, "PATCH", &path, Some(json!({"description":"operator note"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(patched["description"], "operator note");
+    let stored = app.meta.assistant_get(id).await.unwrap().unwrap();
+    assert_eq!(stored.assistant_id, id);
+    assert_eq!(stored.graph_id, "plugin");
+    assert_eq!(stored.metadata.get("created_by"), Some(&json!("system")));
+}
+
 async fn toggle(
     Extension(app): Extension<App>,
     Path((graph, state)): Path<(String, String)>,
@@ -280,6 +299,7 @@ async fn dormant_graph_toggle_controls_search_and_runs_without_erasing_assistant
         .find(|assistant| assistant["assistant_id"].as_str() == Some(id.as_str()))
         .unwrap();
     assert_eq!(&default["version"], &version);
+    assert_active_default_is_protected(&router, &app, &id).await;
 }
 
 #[tokio::test]
@@ -392,6 +412,37 @@ async fn postgres_search_paginates_after_hiding_disabled_default() {
             .iter()
             .any(|state| state["values"]["count"] == 1)
     );
+    assert_active_default_is_protected(&router, &app, &default_id).await;
+}
+
+#[tokio::test]
+async fn concurrent_activation_delete_and_patch_preserve_default() {
+    let mut setup = Setup::default();
+    let plugin = testing::counter(&["plugin"], 0);
+    setup.dormant_graph("plugin", move || plugin(&CompileOverrides::default())).unwrap();
+    let app = AppState::new(ServerConfig::in_memory(setup.graphs)).await;
+    let controls = Router::new().route("/control/{graph}/{state}", post(toggle));
+    let router = api::router(app.clone(), Some(controls));
+    let id = default_assistant_id("plugin");
+    let path = format!("/assistants/{id}");
+    let (enable, delete) = tokio::join!(
+        request(&router, "POST", "/control/plugin/enable", None),
+        request(&router, "DELETE", &path, None),
+    );
+    assert_eq!(enable.0, StatusCode::OK);
+    assert!(matches!(delete.0, StatusCode::NOT_FOUND | StatusCode::CONFLICT));
+    assert!(app.assistant("plugin").await.unwrap().is_some());
+
+    request(&router, "POST", "/control/plugin/disable", None).await;
+    let (patch, enable) = tokio::join!(
+        request(&router, "PATCH", &path, Some(json!({"description":"raced"}))),
+        request(&router, "POST", "/control/plugin/enable", None),
+    );
+    assert_eq!(enable.0, StatusCode::OK);
+    assert!(matches!(patch.0, StatusCode::NOT_FOUND | StatusCode::OK));
+    let stored = app.assistant("plugin").await.unwrap().unwrap();
+    assert_eq!(stored.assistant_id, id);
+    assert_eq!(stored.metadata.get("created_by"), Some(&json!("system")));
 }
 
 #[tokio::test]

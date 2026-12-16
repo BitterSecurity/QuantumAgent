@@ -392,7 +392,9 @@ impl ServerConfig {
 /// Everything a request handler can reach.
 pub struct AppState {
     pub graphs: GraphRegistry,
-    graph_activation: tokio::sync::Mutex<()>,
+    /// Serializes activation and default-assistant API mutations in this process.
+    /// A multi-instance deployment needs shared activation state and coordination.
+    pub(crate) graph_activation: tokio::sync::Mutex<()>,
     pub saver: Saver,
     pub store: Store,
     pub meta: Arc<dyn MetaStore>,
@@ -593,6 +595,12 @@ impl AppState {
             && assistant.metadata.get("created_by").and_then(Value::as_str) == Some("system")
             && self.graphs.is_known(&assistant.graph_id)
             && !self.graphs.is_active(&assistant.graph_id)
+    }
+
+    pub(crate) fn active_system_default_assistant(&self, assistant: &Assistant) -> bool {
+        assistant.assistant_id == default_assistant_id(&assistant.graph_id)
+            && assistant.metadata.get("created_by").and_then(Value::as_str) == Some("system")
+            && self.graphs.is_active(&assistant.graph_id)
     }
 
     /// Deterministic assistant IDs to exclude before search pagination.

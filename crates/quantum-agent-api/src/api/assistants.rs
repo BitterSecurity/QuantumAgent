@@ -158,10 +158,20 @@ pub async fn update(State(app): State<App>, who: ReqAuth, Path(id): Path<String>
     let config_context = (field(&b, "config").is_some() || field(&b, "context").is_some()).then(|| sync_config_context(field(&b, "config"), field(&b, "context")));
     let metadata = value.get("metadata").and_then(Value::as_object);
     let (name, description) = (field_str(&b, "name"), field_str(&b, "description"));
+    let _activation_guard = app.graph_activation.lock().await;
+    let forbidden_default_change = description.is_none() || graph_id.is_some() || config_context.is_some() || metadata.is_some() || name.is_some();
+    if forbidden_default_change
+        && app.meta.assistant_get(&id).await?.as_ref().is_some_and(|assistant| app.active_system_default_assistant(assistant) && passes(&assistant.metadata, filter.as_ref()))
+    {
+        return Err(ApiError::conflict(format!("active default assistant {id} only accepts description updates")));
+    }
     let updated = app
         .meta
         .assistant_update(&id, &mut |a: &mut Assistant| {
             if app.hidden_default_assistant(a) || !passes(&a.metadata, filter.as_ref()) {
+                return false;
+            }
+            if app.active_system_default_assistant(a) && forbidden_default_change {
                 return false;
             }
             if let Some(g) = graph_id {
@@ -194,6 +204,7 @@ const CANCEL_IN_FLIGHT_FAILED: &str = "failed to cancel in-flight runs for assis
 /// cancelled (`interrupt`, as upstream's); with `delete_threads`, also the threads whose
 /// `metadata.assistant_id` is the assistant (those the request may delete).
 pub async fn delete(State(app): State<App>, who: ReqAuth, Path(id): Path<String>, Query(q): Query<HashMap<String, String>>) -> ApiResult<Response> {
+    let activation_guard = app.graph_activation.lock().await;
     let not_found = || assistant_missing(&app, &id, ApiError::not_found(format!("Assistant with ID {id} not found")));
     let failed = || format!("failed to delete assistant {id}");
     let a = authorized(&app, &who, &id, "delete").await.map_err(|e| e.as_failure_of(failed))?;
@@ -202,9 +213,13 @@ pub async fn delete(State(app): State<App>, who: ReqAuth, Path(id): Path<String>
         None if app.meta.assistant_get(&id).await.map_err(|e| ApiError::from(e).as_failure_of(failed))?.is_some() => return Err(not_found()),
         None => id.clone(),
     };
+    if a.as_ref().is_some_and(|assistant| app.active_system_default_assistant(assistant)) {
+        return Err(ApiError::conflict(format!("active default assistant {real} cannot be deleted")));
+    }
     if !app.meta.assistant_delete(&real).await.during(failed)? {
         return Err(not_found());
     }
+    drop(activation_guard);
     let reason = format!("assistant {real} was deleted");
     for r in &app.meta.assistant_runs_in_flight(&real).await.during(|| CANCEL_IN_FLIGHT_FAILED.into())? {
         crate::runs::cancel_run(&app, r, "interrupt", &reason).await;
@@ -252,6 +267,10 @@ pub async fn set_latest(State(app): State<App>, who: ReqAuth, Path(id): Path<Str
     let b = body_valid(&body, "AssistantVersionChange")?;
     let version = field_i64(&b, "version", 0);
     let (filter, _) = app.authorize(&who, "assistants", "update", json!({"assistant_id": id, "version": version})).await?;
+    let _activation_guard = app.graph_activation.lock().await;
+    if app.meta.assistant_get(&id).await?.as_ref().is_some_and(|assistant| app.active_system_default_assistant(assistant) && passes(&assistant.metadata, filter.as_ref())) {
+        return Err(ApiError::conflict(format!("active default assistant {id} cannot restore a version")));
+    }
     match app.meta.assistant_set_latest(&id, version, &|a: &Assistant| !app.hidden_default_assistant(a) && passes(&a.metadata, filter.as_ref())).await? {
         SetLatest::Set(a) => Ok(ok(as_answer(&app, a.to_json()))),
         SetLatest::NoAssistant => Err(app.worded(ApiError::not_found(format!("Assistant {id} not found")), || format!("assistant {id} version {version} not found"))),
