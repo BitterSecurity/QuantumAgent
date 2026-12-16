@@ -625,6 +625,13 @@ async fn batch_activation_failure_does_not_partly_enable_graphs() {
     assert!(!app.graphs.is_active("optional"));
     assert!(!app.graphs.is_active("broken"));
     assert!(app.assistant("optional").await.unwrap().is_none());
+    assert!(
+        app.meta
+            .assistant_get(&quantum_agent_api::state::default_assistant_id("optional"))
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
         app.set_graphs_active(&["optional", "nested"], true).await.unwrap(),
         vec![true, true]
