@@ -423,8 +423,9 @@ pub struct AppState {
     pub workers_active: Arc<std::sync::atomic::AtomicUsize>,
     /// This server's own router in process (relative webhooks), set when it serves.
     pub self_call: std::sync::OnceLock<quantum_agent_sdk::LoopbackService>,
-    /// Serializes [`Self::set_graph_active`]. Runtime toggles stay in this process.
-    graph_activation: tokio::sync::Mutex<()>,
+    /// Serializes activation and default-assistant API mutations in this process.
+    /// A multi-instance deployment needs shared activation state and coordination.
+    pub(crate) graph_activation: tokio::sync::Mutex<()>,
 }
 
 /// The state handlers share.
@@ -630,6 +631,12 @@ impl AppState {
             && self.graphs.is_known(&assistant.graph_id)
             && !self.graphs.is_active(&assistant.graph_id)
             && assistant.assistant_id == default_assistant_id(&assistant.graph_id)
+    }
+
+    pub(crate) fn active_system_default_assistant(&self, assistant: &Assistant) -> bool {
+        assistant.assistant_id == default_assistant_id(&assistant.graph_id)
+            && assistant.metadata.get("created_by").and_then(Value::as_str) == Some("system")
+            && self.graphs.is_active(&assistant.graph_id)
     }
 
     /// Default assistant ids of known inactive graphs, for search and count before pagination.
