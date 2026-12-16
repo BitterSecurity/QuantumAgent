@@ -6,7 +6,26 @@ Copyright (c) 2024 LangChain, Inc. The required copyright and license
 terms are retained in LICENSE.
 
 Quantum Agent is maintained as a separate Rust agent runtime framework.
-PROVENANCE.md records the source lineage and versions used during development.
+PROVENANCE.md records the source lineage and versions used during development,
+and identifies the public upstream projects.
+
+quantum-agent-harness is a Rust port of deepagents 0.7.41
+(https://github.com/langchain-ai/deepagents), Copyright (c) LangChain, Inc.,
+released under the MIT License (see LICENSE). The comparison fixture in
+examples/fs-agent/tasks/fixture is derived from python-dotenv 1.1.1. Its
+BSD-3-Clause copyright notice and redistribution conditions are preserved in the
+fixture's LICENSE.
+
+The gateway layer of quantum-agent-llm ports parts of FreeHand
+(https://github.com/microsoft/FreeHand), Copyright (c) Microsoft Corporation, released under the
+MIT License. The permission notice of that license is:
+"Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+and associated documentation files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions: The above copyright notice
+and this permission notice shall be included in all copies or substantial portions of the
+Software." See PROVENANCE.md.
 
 The independently authored quantum-agent-api Rust implementation is MIT.
 Its generated request schemas and captured response fixtures are distributed

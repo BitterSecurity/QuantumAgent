@@ -4,13 +4,13 @@ Quantum Agent is a Rust framework for building stateful agents. It provides grap
 
 Quantum Agent was inspired by [LangGraph](https://github.com/langchain-ai/langgraph).
 
-This repository contains the runtime, API server, SDK, CLI, and graph building blocks. [Quantum Agent Harness](https://github.com/BitterSecurity/quantum-agent-harness) builds agents with `create_quantum_agent` on top of them.
+This repository contains the runtime, API server, SDK, CLI, and graph building blocks. The [`quantum-agent-harness`](crates/quantum-agent-harness/) crate builds agents with `create_quantum_agent` on top of them.
 
 Use the crates.io packages with Rust 1.100 or later.
 
 ## Install
 
-Add only the crates your project needs. The packages below use the same release version.
+Add only the crates your project needs. The packages below use the same release version, except `quantum-agent-harness`.
 
 ```toml
 [dependencies]
@@ -19,6 +19,8 @@ quantum-agent = "=0.0.1"
 quantum-agent-llm = "=0.0.1"
 # Add this crate for SqliteSaver. For PostgreSQL, use quantum-agent-checkpoint-postgres.
 quantum-agent-checkpoint-sqlite = "=0.0.1"
+# Add this crate for create_quantum_agent and the harness middleware (published at 0.0.3).
+# quantum-agent-harness = "0.0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
@@ -28,7 +30,8 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 - This repository's `.cargo/config.toml` sets `LIBSQLITE3_FLAGS=-DHAVE_FDATASYNC=1`. Cargo does not apply that setting to downstream projects. Add the same `[env]` setting to your project's `.cargo/config.toml` if you need the same SQLite build.
 
 The HTTP server is available as `quantum-agent-api = "=0.0.1"`. Install the
-project CLI with `cargo install quantum-agent-cli --version 0.0.1`.
+project CLI with `cargo install quantum-agent-cli --version 0.0.1`. The
+[CLI guide](docs/CLI.md) covers its commands and configuration.
 
 ## Run your first graph
 
@@ -106,11 +109,11 @@ async fn main() -> Result<(), Fail> {
 }
 ```
 
-The code above is [examples/src/bin/quickstart.rs](examples/src/bin/quickstart.rs). Run `cargo run -p quantum-agent-examples --bin quickstart`. It prints `It is sunny in Seoul.`
+The code above is [examples/graph/src/bin/quickstart.rs](examples/graph/src/bin/quickstart.rs). Run `cargo run -p quantum-agent-examples --bin quickstart`. It prints `It is sunny in Seoul.`
 
 For a real model, enable `features = ["openai"]` on `quantum-agent-llm`. Wrap `openai::ChatOpenAi::new(OpenAiConfig::new(base_url, model))?` in an `Arc` and pass it as the model. `init_model::init_chat_model("openai:<model-name>", None)` reads `OPENAI_API_KEY` and `OPENAI_BASE_URL` from the environment.
 
-Quantum Agent Harness provides `create_quantum_agent` for ready-made agents.
+The [`quantum-agent-harness`](crates/quantum-agent-harness/) crate provides `create_quantum_agent` for ready-made agents. Its published version is 0.0.3 while the other crates are at 0.0.1; the next release puts every crate on one version.
 
 ## Persist graph state
 
@@ -132,7 +135,7 @@ for (thread, line) in turns {
 }
 ```
 
-[examples/src/bin/persistence.rs](examples/src/bin/persistence.rs) shows checkpoint history and replay from an earlier checkpoint. For SQLite, use `Saver::new(SqliteSaver::from_conn_string(path)?)` with `quantum_agent_checkpoint_sqlite::SqliteSaver`.
+[examples/graph/src/bin/persistence.rs](examples/graph/src/bin/persistence.rs) shows checkpoint history and replay from an earlier checkpoint. For SQLite, use `Saver::new(SqliteSaver::from_conn_string(path)?)` with `quantum_agent_checkpoint_sqlite::SqliteSaver`.
 
 ## Human-in-the-loop
 
@@ -151,7 +154,7 @@ builder.add_node("approval", |state: Approval, ctx: NodeCtx| async move {
 })?;
 ```
 
-Read pending interrupts with `invoke_v2(…).await?.typed_interrupts()`. [examples/src/bin/interrupts.rs](examples/src/bin/interrupts.rs) shows the complete flow.
+Read pending interrupts with `invoke_v2(…).await?.typed_interrupts()`. [examples/graph/src/bin/interrupts.rs](examples/graph/src/bin/interrupts.rs) shows the complete flow.
 
 ## Stream graph output
 
@@ -170,7 +173,7 @@ let opts = RunOpts {
 };
 ```
 
-A node emits `custom` events with `ctx.write(value)`. A model invoked with `ModelRequest::with_stream(&ctx)` emits tokens through `messages`. See [examples/src/bin/streaming.rs](examples/src/bin/streaming.rs).
+A node emits `custom` events with `ctx.write(value)`. A model invoked with `ModelRequest::with_stream(&ctx)` emits tokens through `messages`. See [examples/graph/src/bin/streaming.rs](examples/graph/src/bin/streaming.rs).
 
 ## Stream to web and desktop apps with AG-UI
 
@@ -189,7 +192,7 @@ See [AG-UI integration](docs/AG-UI.md) for a JavaScript client, the event mappin
 
 ## Examples
 
-All examples in `examples/` run without network access. `cargo test -p quantum-agent-examples` compares their output with `examples/expected/`.
+All examples in `examples/` run without network access. `cargo test -p quantum-agent-examples` compares their output with `examples/graph/expected/`.
 
 | Example | Demonstrates |
 | --- | --- |
@@ -209,33 +212,54 @@ All examples in `examples/` run without network access. `cargo test -p quantum-a
 cargo run -p quantum-agent-examples --bin persistence
 ```
 
-Quantum Agent Harness contains examples built with `create_quantum_agent`.
+[`examples/harness`](examples/harness/) contains examples built with `create_quantum_agent`, and [`examples/fs-agent`](examples/fs-agent/) compares a read-only file agent with its Deep Agents twin.
 
 ## Benchmarks
 
-An [archived November 2026 comparison](benchmarks/historical-langgraph-rs.md) measured Python LangGraph 1.2.24 against an earlier `langgraph-rs` prototype on the same W1 ReAct task. At 16 concurrent agents without persistence, its three-run medians were:
+These results compare Python LangGraph with an earlier Rust runtime from which Quantum Agent was derived, with the W1 agent on the LangGraph Agent Server API and a mock model. Server rows use one offered run/s per API and queue pair unless the row names another load. The table keeps every W1 row where the earlier runtime is worse or no different.
 
-| Metric | Python LangGraph | Earlier `langgraph-rs` |
-| --- | ---: | ---: |
-| Process CPU per run | 113.0 ms | 14.7 ms |
-| Model-adjusted overhead p50 | 25.5 ms | 2.2 ms |
-| Steady anonymous process memory | 90.8 MB | 6.9 MB |
+<!-- benchmarks:start -->
+<!-- Generated by benchmarks/archived-comparison/render.py. -->
 
-In that historical workload, the Rust prototype recorded about 87% less process CPU per run, 91% less median model-adjusted overhead, and 92% less steady anonymous memory. The SQLite run did not establish a p99 latency advantage because its ranges overlapped.
+| W1 | Python LangGraph | Earlier Rust runtime¹ | Earlier Rust runtime¹ vs Python |
+| --- | ---: | ---: | --- |
+| CPU per completed run, API + queue (ms) | 516 | 83.6 | 6.17× lower, better |
+| Mean anonymous memory (MiB) | 372 | 21.4 | 17.36× lower, better |
+| Framework overhead p50 (ms) | 119 | 29.5 | 4.02× lower, better |
+| Framework overhead p99 (ms) | 261 | 75.1 | 3.48× lower, better |
+| Framework overhead p99.9 (ms) | 304 | 102 | no measurable difference (ranges overlap) |
+| Inter-token gap p50 (ms) | 12.0 | 12.1 | 1.01× higher, worse |
+| End-to-end p50 (ms) | 6,205 | 6,132 | no measurable difference (ranges overlap) |
+| End-to-end p99 (ms) | 12,190 | 12,124 | no measurable difference (ranges overlap) |
+| Completed runs/s | 1.05 | 1.05 | no measurable difference (ranges overlap) |
+| Postgres transactions per run | 16.4 | 17.2 | no measurable difference (ranges overlap) |
+| Postgres row writes per run | 38.4 | 46.0 | 1.20× higher, worse |
+| Postgres CPU per run (ms) | 8.55 | 10.5 | 1.22× higher, worse |
+| Completed runs/s at the HPA CPU target | 1.88 | 15.14 | 8.08× higher, better |
+| Postgres row writes per run, all tables² | 38.9 | 40.8 | 1.05× higher, worse |
+| Postgres WAL per run (kB)² | 47.1 | 57.5 | 1.22× higher, worse |
+| Postgres CPU per run (ms)² | 23.2 | 21.5 | 1.08× lower, better |
+| Run record row size (bytes)² | 1,187 | 1,680 | 1.42× higher, worse |
+| Modeled AWS Fargate compute per 1,000 completed runs | $0.0293 | $0.0036 | 87.6% less |
 
-These historical figures are not measurements of the current Quantum Agent release. The source report's raw runs are unavailable in this repository. Read the [full table and measurement limits](benchmarks/historical-langgraph-rs.md), including SQLite results and three-run ranges. A separate [checkpoint backend comparison](benchmarks/README.md#checkpoint-backend-comparison) measures the public Quantum Agent source.
+¹ An earlier Rust runtime from which Quantum Agent was derived, not this repository's code. Its source is not public. The server and embedded rows were measured on November 30, 2026. The rows marked ² were measured on December 4, 2026, with a later build that had fixes to its Postgres writes, so its Postgres numbers differ from the November 30 ones. Both runs used a 16 vCPU Intel Xeon Gold 6338 KVM guest ([environment](benchmarks/server-load/ENVIRONMENT.md)). [`benchmarks/server-load`](benchmarks/server-load/) runs the W1 server method against this repository. No result of it on that hardware has been recorded yet. W2 needs a deep-agent library that this repository does not include, and the embedded rows have no public reproduction.
+
+[All recorded results, including W2 and every result that does not favour the earlier runtime](benchmarks/README.md) · [Reproduce the W1 server benchmark on this repository](benchmarks/server-load/) · [Cost model](benchmarks/server-load/COST.md)
+<!-- benchmarks:end -->
 
 ## Repository layout
 
 | Path | Content |
 |---|---|
 | `crates/` | Runtime, API server, SDK, CLI, storage, language-model building blocks, and supporting crates |
-| `examples/` | Runnable graphs, tools, persistence, and streaming examples |
+| `examples/` | `graph/`: runnable graphs, tools, persistence, and streaming; `harness/`: agents built with `create_quantum_agent`; `fs-agent/`: a file agent compared with its Deep Agents twin |
+| `templates/` | Agent project templates that `quantum-agent new` copies |
 | [`docs/RUNTIME_ARCHITECTURE.md`](docs/RUNTIME_ARCHITECTURE.md) | Runtime code map and LangGraph compatibility limits |
 | [`docs/GRAPH_ACTIVATION.md`](docs/GRAPH_ACTIVATION.md) | Process-scoped activation of known optional API graphs |
-| [`benchmarks/`](benchmarks/README.md) | Historical LangGraph comparison and current checkpoint backend measurements |
-| `tools/check.sh` | Local verification script |
+| [`benchmarks/`](benchmarks/README.md) | Server load benchmark, recorded LangGraph comparison, and checkpoint backend measurements |
+| `tools/check.sh` | Local verification script, with the crate layers in `tools/layers.toml` |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Contribution and local test guidance |
+| [`docs/harness/`](docs/harness/UPSTREAM.md) | Deep Agents mapping and naming rules of the harness crate |
 | [`docs/RELEASING.md`](docs/RELEASING.md) | Crate release procedure and publish order |
 
 The SDK crate is an HTTP client for Quantum Agent servers. The API crate hosts
