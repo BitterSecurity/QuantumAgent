@@ -248,6 +248,117 @@ async fn dormant_graph_toggle_controls_search_and_runs_without_erasing_assistant
 }
 
 #[tokio::test]
+async fn postgres_search_paginates_after_hiding_disabled_default() {
+    let Ok(admin) = std::env::var("LG_PG_URI") else {
+        eprintln!("LG_PG_URI not set: skipped");
+        return;
+    };
+    let name = format!("lgs_graph_activation_{}", uuid::Uuid::new_v4().simple());
+    let (client, connection) = tokio_postgres::connect(&admin, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    client
+        .batch_execute(&format!("CREATE DATABASE {name}"))
+        .await
+        .unwrap();
+    unsafe { std::env::set_var("QUANTUM_AGENT_ALLOW_PG_CHANNEL", "true") };
+
+    let mut setup = Setup::default();
+    let plugin = testing::counter(&["plugin"], 0);
+    setup
+        .dormant_graph("plugin", move || plugin(&CompileOverrides::default()))
+        .unwrap();
+    let uri = format!("{}/{name}", admin.rsplit_once('/').unwrap().0);
+    let app = AppState::new(ServerConfig::postgres(setup.graphs, &uri, 8).await.unwrap()).await;
+    let controls = Router::new().route("/control/{graph}/{state}", post(toggle));
+    let router = api::router(app.clone(), Some(controls));
+
+    let (status, enabled) = request(&router, "POST", "/control/plugin/enable", None).await;
+    assert_eq!(
+        (status, enabled["changed"].as_bool()),
+        (StatusCode::OK, Some(true))
+    );
+    let default_id = default_assistant_id("plugin");
+    let (status, original) =
+        request(&router, "GET", &format!("/assistants/{default_id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let original_version = original["version"].clone();
+    let (status, custom) = request(
+        &router,
+        "POST",
+        "/assistants",
+        Some(json!({"graph_id":"plugin", "name":"custom"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let custom_id = custom["assistant_id"].as_str().unwrap();
+    let (status, thread) = request(&router, "POST", "/threads", Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let thread_id = thread["thread_id"].as_str().unwrap();
+    let (status, _) = request(
+        &router,
+        "POST",
+        &format!("/threads/{thread_id}/runs/wait"),
+        Some(json!({"assistant_id":"plugin", "input":{"count":0}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, disabled) = request(&router, "POST", "/control/plugin/disable", None).await;
+    assert_eq!(
+        (status, disabled["changed"].as_bool()),
+        (StatusCode::OK, Some(true))
+    );
+    let filter = json!({"graph_id":"plugin", "limit":1, "offset":0});
+    let (status, page) = request(&router, "POST", "/assistants/search", Some(filter)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page.as_array().unwrap().len(), 1);
+    assert_eq!(page[0]["assistant_id"], custom_id);
+    let (status, count) = request(
+        &router,
+        "POST",
+        "/assistants/count",
+        Some(json!({"graph_id":"plugin"})),
+    )
+    .await;
+    assert_eq!((status, count), (StatusCode::OK, json!(1)));
+    let (status, _) = request(
+        &router,
+        "POST",
+        "/runs/wait",
+        Some(json!({"assistant_id":custom_id, "input":{"count":0}})),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK);
+
+    let (status, enabled) = request(&router, "POST", "/control/plugin/enable", None).await;
+    assert_eq!(
+        (status, enabled["changed"].as_bool()),
+        (StatusCode::OK, Some(true))
+    );
+    let (status, restored) =
+        request(&router, "GET", &format!("/assistants/{default_id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(restored["version"], original_version);
+    let (status, history) = request(
+        &router,
+        "POST",
+        &format!("/threads/{thread_id}/history"),
+        Some(json!({"limit":10})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        history
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|state| state["values"]["count"] == 1)
+    );
+}
+
+#[tokio::test]
 async fn failed_first_activation_keeps_graph_hidden_and_leaves_no_default_assistant() {
     let mut setup = Setup::default();
     setup
