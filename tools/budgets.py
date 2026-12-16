@@ -14,6 +14,7 @@ from collections import Counter
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
+clippy_details: dict[tuple[str, str, tuple], str] = {}
 
 
 def metadata() -> list[dict]:
@@ -74,7 +75,9 @@ def count_clippy(packages: list[dict]) -> Counter:
             continue
         primary = next((s for s in body["spans"] if s["is_primary"]), None)
         where = (primary["file_name"], primary["line_start"], primary["column_start"]) if primary else ()
-        seen.add((by_id.get(message["package_id"], message["package_id"]), body["code"]["code"], where))
+        key = (by_id.get(message["package_id"], message["package_id"]), body["code"]["code"], where)
+        seen.add(key)
+        clippy_details[key] = body["message"]
     if run.returncode != 0 and not seen:
         sys.exit(run.stderr)
     return Counter(name for name, _, _ in seen)
@@ -103,6 +106,10 @@ def main() -> None:
         limit = budgets.get(name, {}).get(kind, 0)
         if n > limit:
             print(f"{name}: {kind} {n} is above its budget {limit} in tools/budgets.txt", file=sys.stderr)
+            if kind == "clippy":
+                for (package, code, where), message in sorted(clippy_details.items()):
+                    if package == name:
+                        print(f"  {code} at {where}: {message}", file=sys.stderr)
             bad = True
     print(f"{kind}: {sum(counts.values())} total; " + ", ".join(f"{n} {c}" for n, c in sorted(counts.items())) if counts else f"{kind}: 0")
     if bad:
