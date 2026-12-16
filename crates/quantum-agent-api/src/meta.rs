@@ -20,7 +20,7 @@ use crate::model::{
 /// A version-conditional change to a system default assistant during graph activation.
 #[derive(Clone, Debug)]
 pub enum DefaultAssistantChange {
-    Create(Assistant),
+    Create(Box<Assistant>),
     SetDescription {
         id: String,
         expected_version: i64,
@@ -815,7 +815,7 @@ impl MetaStore for InMemoryMeta {
                         return Err(DbError::new("default assistant changed during activation", false));
                     }
                     next.insert(a.assistant_id.clone(), StoredAssistant {
-                        versions: vec![a.current_version()], a,
+                        versions: vec![a.current_version()], a: *a,
                     });
                 }
                 DefaultAssistantChange::SetDescription { id, expected_version, expected_created_at, description } => {
