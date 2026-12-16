@@ -588,7 +588,6 @@ impl AppState {
         Ok(changed)
     }
 
-    /// Whether this is a retained system default hidden by runtime graph state.
     pub fn hidden_default_assistant(&self, assistant: &Assistant) -> bool {
         assistant.assistant_id == default_assistant_id(&assistant.graph_id)
             && assistant.metadata.get("created_by").and_then(Value::as_str) == Some("system")

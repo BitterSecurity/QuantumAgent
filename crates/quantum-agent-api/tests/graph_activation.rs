@@ -1,5 +1,3 @@
-//! Runtime activation keeps optional graphs and their system assistants in sync.
-
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

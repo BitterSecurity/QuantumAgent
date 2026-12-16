@@ -345,8 +345,7 @@ impl Setup {
         Ok(())
     }
 
-    /// Make a declared optional graph available at startup. A build failure
-    /// prevents the server from listening.
+    /// Make a declared optional graph available at startup.
     pub fn initially_enable(&mut self, graph_id: &str) -> Result<(), String> {
         self.graphs.prepare(graph_id).map_err(|error| format!("graph {graph_id}: {}", error.repr()))?;
         self.graphs.set_active(graph_id, true);

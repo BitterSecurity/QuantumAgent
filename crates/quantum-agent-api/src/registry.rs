@@ -115,7 +115,6 @@ impl GraphRegistry {
         Ok(self)
     }
 
-    /// Declare a known graph that is compiled only when first activated.
     pub(crate) fn register_dormant(
         &mut self,
         graph_id: &str,
@@ -126,7 +125,6 @@ impl GraphRegistry {
         self
     }
 
-    /// Compile a known dormant graph without exposing it to requests yet.
     pub(crate) fn prepare(&self, graph_id: &str) -> Result<(), Fail> {
         let Some(slot) = self.graphs.get(graph_id) else {
             return Err(quantum_agent::errors::fail(
