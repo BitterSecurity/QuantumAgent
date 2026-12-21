@@ -33,6 +33,37 @@ versioned `tools/sdk-matrix.json` and contract test together; the drift check
 requires the actual default build and all explicit feature subsets. These are
 compile checks, not server or runtime interoperability tests.
 
+The SDK package must inherit the stable `MAJOR.MINOR.PATCH` workspace version,
+and the workspace SDK dependency must pin that exact version. Versions must not
+decrease. For SDK policy, releases with the same nonzero major are compatible;
+for `0.MINOR.PATCH`, the same nonzero minor is compatible; for `0.0.PATCH`, only
+the same patch is compatible. Adding a feature requires at least a minor increase
+for 1.x and later, or a patch increase for 0.x. Removing or changing an existing
+feature (including `default`), or changing the historical
+`crates/quantum-agent-sdk/tests/sdk_contract.rs` fixture in any way, requires an
+incompatible version: a major increase for 1.x and later, a minor increase for
+0.MINOR.x, or a patch increase for 0.0.x. The fixture rule is deliberately
+conservative, including for additive edits; it prevents weakening the saved
+consumer contract without a compatibility boundary. It is not a complete
+semantic API compatibility checker. Prerelease versions are not accepted by
+this policy.
+
+To enforce these rules against a separate baseline checkout, run
+`python3 tools/sdk-matrix.py --list --policy-base /path/to/base --historical-check`.
+For compatible versions this also compiles the baseline Rust consumer fixture
+against the current SDK for every baseline feature selection, using the current
+lockfile and offline cache. It compiles but does not execute the fixture; Cargo
+build scripts and procedural macros still execute during compilation. Missing
+baseline files, feature drift, version violations, or compilation errors fail
+the check. PR CI compares the exact base commit; pushes to main compare the
+previous commit. When the baseline predates both the matrix and the consumer,
+CI checks the manifest and feature rules but explicitly reports that there is
+no historical consumer to compile. Manual dispatch and an initial push have no baseline and check
+only the shared version. These checks run in the ordinary read-only,
+unprivileged workflow, not in a privileged pull-request-target job. They do not
+replace review of behavioral compatibility or older released fixtures beyond the
+selected baseline.
+
 To compare against an earlier result, save its JSON outside the checkout and run
 `python3 tools/sdk-matrix.py --baseline /tmp/previous-matrix.json --json /tmp/current-matrix.json`.
 The comparison reports previously passing configurations that now fail, are

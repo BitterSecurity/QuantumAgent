@@ -115,6 +115,90 @@ class MatrixTests(unittest.TestCase):
                          [{"feature": "new", "change": "added"},
                           {"feature": "rustls", "change": "removed"}])
 
+    def test_shared_version_requires_inheritance_and_exact_pin(self):
+        with (matrix.ROOT / "Cargo.toml").open("rb") as source:
+            workspace = tomllib.load(source)
+        self.assertEqual(matrix.shared_version(self.manifest, workspace),
+                         workspace["workspace"]["package"]["version"])
+        for change in ("package", "dependency", "prerelease"):
+            manifest, current = copy.deepcopy(self.manifest), copy.deepcopy(workspace)
+            if change == "package":
+                manifest["package"]["version"] = current["workspace"]["package"]["version"]
+            elif change == "dependency":
+                current["workspace"]["dependencies"]["quantum-agent-sdk"]["version"] = current["workspace"]["package"]["version"]
+            else:
+                current["workspace"]["package"]["version"] = "0.0.1-rc.1"
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                matrix.shared_version(manifest, current)
+
+    def test_policy_semver_boundaries(self):
+        with (matrix.ROOT / "Cargo.toml").open("rb") as source:
+            workspace = tomllib.load(source)
+
+        def check(old_version, new_version, change):
+            old, new = copy.deepcopy(workspace), copy.deepcopy(workspace)
+            for value, version in ((old, old_version), (new, new_version)):
+                value["workspace"]["package"]["version"] = version
+                value["workspace"]["dependencies"]["quantum-agent-sdk"]["version"] = "=" + version
+            manifest = copy.deepcopy(self.manifest)
+            contract = b"fixture"
+            if change == "feature":
+                manifest["features"]["extra"] = []
+            elif change == "default":
+                manifest["features"]["default"] = []
+            elif change == "contract":
+                contract = b"changed"
+            return matrix.policy(self.manifest, old, b"fixture", manifest, new, contract)
+
+        for old, new, change, allowed, compatible in [
+            ("1.2.3", "1.2.4", "feature", False, None),
+            ("1.2.3", "1.3.0", "feature", True, True),
+            ("1.2.3", "1.3.0", "default", False, None),
+            ("1.2.3", "2.0.0", "contract", True, False),
+            ("0.2.3", "0.2.4", "feature", True, True),
+            ("0.2.3", "0.2.4", "contract", False, None),
+            ("0.2.3", "0.3.0", "default", True, False),
+            ("0.0.1", "0.0.1", "contract", False, None),
+            ("0.0.1", "0.0.2", "contract", True, False),
+            ("1.2.3", "1.2.2", "none", False, None),
+        ]:
+            with self.subTest(old=old, new=new, change=change):
+                if allowed:
+                    self.assertEqual(check(old, new, change), compatible)
+                else:
+                    with self.assertRaises(ValueError):
+                        check(old, new, change)
+
+    def test_historical_check_compiles_baseline_cases_and_cleans_up_on_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "current"
+            base = Path(directory) / "base"
+            (root / matrix.CONTRACT.parent).mkdir(parents=True)
+            (base / matrix.CONTRACT.parent).mkdir(parents=True)
+            (base / matrix.CONTRACT).write_text("historical")
+            calls = []
+
+            def cargo(command, **kwargs):
+                fixture = root / matrix.CONTRACT.parent / (command[command.index("--test") + 1] + ".rs")
+                self.assertEqual(fixture.read_text(), "historical")
+                self.assertIn("--offline", command)
+                self.assertIn("--locked", command)
+                calls.append(command)
+                return subprocess.CompletedProcess(command, 1 if len(calls) == 2 else 0)
+
+            with patch.object(matrix, "ROOT", root), patch.object(matrix.subprocess, "run", side_effect=cargo):
+                with self.assertRaisesRegex(ValueError, "historical consumer failed"):
+                    matrix.historical_check(self.definition, self.manifest, base)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(list((root / matrix.CONTRACT.parent).iterdir()), [])
+
+    def test_cli_checks_compatible_historical_contract(self):
+        with patch.object(sys, "argv", ["sdk-matrix.py", "--list", "--policy-base", str(matrix.ROOT), "--historical-check"]), \
+                patch.object(matrix, "historical_check") as historical:
+            self.assertEqual(matrix.main(), 0)
+        historical.assert_called_once()
+        self.assertEqual(historical.call_args.args[2], matrix.ROOT)
+
     def test_cli_comparison_and_baseline_overwrite_guard(self):
         with tempfile.TemporaryDirectory() as directory:
             baseline = Path(directory) / "baseline.json"

@@ -5,13 +5,77 @@ import hashlib
 import itertools
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
+import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFINITION = ROOT / "tools/sdk-matrix.json"
 MANIFEST = ROOT / "crates/quantum-agent-sdk/Cargo.toml"
+CONTRACT = Path("crates/quantum-agent-sdk/tests/sdk_contract.rs")
+
+
+def stable_version(value):
+    if not isinstance(value, str) or not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", value):
+        raise ValueError("SDK policy requires a stable MAJOR.MINOR.PATCH version")
+    return tuple(map(int, value.split(".")))
+
+
+def shared_version(manifest, workspace):
+    if manifest["package"]["version"] != {"workspace": True}:
+        raise ValueError("SDK package version must inherit the workspace version")
+    version = workspace["workspace"]["package"]["version"]
+    stable_version(version)
+    dependency = workspace["workspace"]["dependencies"]["quantum-agent-sdk"]
+    if not isinstance(dependency, dict) or dependency.get("version") != f"={version}":
+        raise ValueError("workspace SDK dependency must pin the shared version exactly")
+    return version
+
+
+def compatible(old, new):
+    if old[0]:
+        return old[0] == new[0]
+    if old[1]:
+        return new[:2] == old[:2]
+    return new == old
+
+
+def policy(base_manifest, base_workspace, base_contract, manifest, workspace, contract):
+    old = stable_version(shared_version(base_manifest, base_workspace))
+    new = stable_version(shared_version(manifest, workspace))
+    if new < old:
+        raise ValueError("SDK version must not decrease")
+    old_features, new_features = base_manifest["features"], manifest["features"]
+    breaking = (any(name not in new_features or new_features[name] != value
+                    for name, value in old_features.items()) or base_contract != contract)
+    added = any(name not in old_features for name in new_features)
+    if breaking and compatible(old, new):
+        raise ValueError("changed SDK feature/default or historical consumer contract requires an incompatible version")
+    if added and not breaking and compatible(old, new):
+        if (old[0] and new[:2] <= old[:2]) or (not old[0] and new <= old):
+            raise ValueError("new SDK features require a compatible feature version increase")
+    return compatible(old, new)
+
+
+def historical_check(base_definition, base_manifest, base):
+    errors = drift(base_definition, base_manifest)
+    if errors:
+        raise ValueError("baseline matrix drift: " + "; ".join(errors))
+    # Cargo auto-discovers integration tests in this directory. Use an exclusive
+    # temporary file and remove it even if a compiler invocation fails.
+    directory = ROOT / CONTRACT.parent
+    with tempfile.NamedTemporaryFile(mode="wb", prefix="sdk_historical_", suffix=".rs",
+                                     dir=directory) as fixture:
+        fixture.write((base / CONTRACT).read_bytes())
+        fixture.flush()
+        for case in base_definition["cases"]:
+            command = ["cargo", "check", "--offline", "--locked", "-p", "quantum-agent-sdk",
+                       "--test", Path(fixture.name).stem, *case["args"]]
+            print(f"== historical {case['id']}: {' '.join(command)}", file=sys.stderr, flush=True)
+            if subprocess.run(command, cwd=ROOT, check=False).returncode:
+                raise ValueError(f"historical consumer failed: {case['id']}")
 
 
 def drift(definition, manifest):
@@ -206,6 +270,8 @@ def main():
     parser.add_argument("--list", action="store_true", help="report cases without executing them")
     parser.add_argument("--json", type=Path, help="write machine-readable results to this path")
     parser.add_argument("--baseline", type=Path, help="compare with a previous matrix JSON")
+    parser.add_argument("--policy-base", type=Path, help="compare SDK policy with a baseline checkout")
+    parser.add_argument("--historical-check", action="store_true", help="compile baseline consumer for compatible versions (requires --policy-base)")
     args = parser.parse_args()
     try:
         baseline = None
@@ -217,11 +283,30 @@ def main():
         definition = json.loads(DEFINITION.read_text())
         with MANIFEST.open("rb") as source:
             manifest = tomllib.load(source)
+        with (ROOT / "Cargo.toml").open("rb") as source:
+            workspace = tomllib.load(source)
+        version = shared_version(manifest, workspace)
+        if args.historical_check and not args.policy_base:
+            raise ValueError("--historical-check requires --policy-base")
+        if args.policy_base:
+            base = args.policy_base.resolve()
+            with (base / MANIFEST.relative_to(ROOT)).open("rb") as source:
+                old_manifest = tomllib.load(source)
+            with (base / "Cargo.toml").open("rb") as source:
+                old_workspace = tomllib.load(source)
+            previous = base / CONTRACT
+            # A repository predating both files has no historical fixture to compare.
+            current = (ROOT / CONTRACT).read_bytes()
+            bootstrap = not (base / DEFINITION.relative_to(ROOT)).exists() and not previous.exists()
+            if bootstrap and args.historical_check:
+                raise ValueError("baseline has no historical consumer")
+            is_compatible = policy(old_manifest, old_workspace, current if bootstrap else previous.read_bytes(),
+                                   manifest, workspace, current)
+            if args.historical_check and is_compatible:
+                old_definition = json.loads((base / DEFINITION.relative_to(ROOT)).read_text(),
+                                            object_pairs_hook=unique_object)
+                historical_check(old_definition, old_manifest, base)
         result = run(definition, manifest, args.only, not args.list)
-        version = manifest["package"]["version"]
-        if isinstance(version, dict) and version.get("workspace"):
-            with (ROOT / "Cargo.toml").open("rb") as source:
-                version = tomllib.load(source)["workspace"]["package"]["version"]
         result["features"] = manifest["features"]
         result["sdk_version"] = version
         result["cargo_lock_sha256"] = hashlib.sha256((ROOT / "Cargo.lock").read_bytes()).hexdigest()
