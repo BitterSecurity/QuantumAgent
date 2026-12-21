@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "features": {
+    "default": ["rustls", "blocking"],
+    "rustls": ["reqwest/rustls-tls", "tokio-tungstenite/rustls-tls-webpki-roots"],
+    "blocking": ["tokio/rt", "tokio/rt-multi-thread"]
+  },
+  "cases": [
+    {"id": "default", "args": []},
+    {"id": "no-default", "args": ["--no-default-features"]},
+    {"id": "blocking", "args": ["--no-default-features", "--features", "blocking"]},
+    {"id": "rustls", "args": ["--no-default-features", "--features", "rustls"]},
+    {"id": "blocking-rustls", "args": ["--no-default-features", "--features", "blocking,rustls"]}
+  ]
+}

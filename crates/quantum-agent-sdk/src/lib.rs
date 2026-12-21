@@ -1,23 +1,113 @@
-//! Quantum Agent SDK is an async client for assistants, threads, runs, crons,
-//! and stores. It supports SSE streaming and reconnecting subscriptions.
+//! Async client for Quantum Agent assistants, threads, runs, crons, and stores.
 //!
-//! ```no_run
-//! # async fn demo() -> Result<(), quantum_agent_sdk::Error> {
-//! use quantum_agent_sdk::{get_client, ApiKey, runs::RunOptions};
-//! use futures_util::StreamExt;
-//! let client = get_client(Some("http://127.0.0.1:2024"), ApiKey::None, None, None)?;
-//! let thread = client.threads.create(Default::default()).await?;
-//! let mut parts = client.runs.stream(Some(&thread.thread_id), "agent", RunOptions {
-//!     input: Some(serde_json::json!({"messages": []})),
-//!     ..Default::default()
-//! });
-//! while let Some(part) = parts.next().await {
-//!     let part = part?;
-//!     println!("{} {}", part.event, part.data);
-//! }
-//! # Ok(()) }
+//! # Configure and close a client
+//!
+//! Constructing a client does not send a request. Explicitly use [`ApiKey::None`]
+//! when no credentials should be read from the environment. [`ApiKey::FromEnv`]
+//! instead checks `QUANTUM_AGENT_API_KEY`, `LANGSMITH_API_KEY`, then
+//! `LANGCHAIN_API_KEY`; use [`ApiKey::Key`] for an explicit key. This example
+//! uses Tokio's runtime and macros; applications should add `tokio` with the
+//! `rt-multi-thread` and `macros` features.
+//!
+//! ```
+//! use quantum_agent_sdk::{get_client, ApiKey, Headers, Timeout};
+//!
+//! # #[tokio::main]
+//! # async fn main() -> Result<(), quantum_agent_sdk::Error> {
+//! let headers: Headers = vec![("x-client-name".into(), "example".into())];
+//! let timeout = Timeout { connect: Some(3.0), read: Some(30.0), ..Default::default() };
+//! let client = get_client(Some("http://127.0.0.1:2024"), ApiKey::None, Some(headers), Some(timeout))?;
+//! // Use client.threads, client.runs, etc. here.
+//! client.aclose().await;
+//! # Ok(())
+//! # }
 //! ```
 //!
+//! [`Client::aclose`] closes the shared HTTP client, including its clones and
+//! sub-clients; close active thread streams first. `url = None` selects the
+//! in-process transport and requires an installed [`configure_loopback_transport`]
+//! handler for requests; it does not select a local network server. `Timeout::write`
+//! is accepted but not applied; `pool` bounds the wait for a request slot.
+//!
+//! # Typed failures
+//!
+//! Match error variants rather than parsing their messages. This example is
+//! entirely local and demonstrates the reserved API-key header check:
+//!
+//! ```
+//! use quantum_agent_sdk::{get_client, ApiKey, Error};
+//! let headers = vec![("x-api-key".into(), "not-a-real-key".into())];
+//! let result = get_client(Some("http://127.0.0.1:2024"), ApiKey::None, Some(headers), None);
+//! assert!(matches!(result, Err(Error::Value(_))));
+//! ```
+//!
+//! Server responses can produce [`Error::Api`] with an [`ApiErrorKind`] and
+//! status; connection and timeout failures use [`Error::Transport`] and a
+//! [`TransportKind`]. Decoding, failed runs, and WebSocket failures have
+//! separate variants. Some operations return status errors as
+//! [`ApiErrorKind::Http`] rather than mapping the status to a specific kind.
+//!
+//! # Fallible subscriptions
+//!
+//! This example is compile-checked, but requires a running server and is not
+//! executed by doctests. Add `futures-util` and `serde_json` to your application
+//! for `StreamExt` and JSON values.
+//! A stream is registered when first polled; starting a run before polling, as
+//! below, does not guarantee delivery of earlier events. Consume promptly: each
+//! shared subscription buffers at most [`thread_stream::SUBSCRIPTION_CAPACITY`] events.
+//! On overflow, buffered events are delivered first, then an error signals
+//! that at least one event was lost. Other subscribers continue independently.
+//!
+//! ```no_run
+//! use std::time::Duration;
+//! use futures_util::StreamExt;
+//! use quantum_agent_sdk::{get_client, ApiKey};
+//! use quantum_agent_sdk::thread_stream::{SubscribeParams, SubscriptionError, ThreadStreamOptions};
+//!
+//! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
+//! let client = get_client(Some("http://127.0.0.1:2024"), ApiKey::None, None, None)?;
+//! let thread = client.threads.stream(None, "agent", ThreadStreamOptions {
+//!     run_start_timeout: Some(Duration::from_secs(10)),
+//!     ..Default::default()
+//! });
+//! // Always close the stream and client, including on an error.
+//! let result: Result<(), Box<dyn std::error::Error>> = async {
+//!     thread.run_start(Some(serde_json::json!({"messages": []})), None, None, None).await?;
+//!     let mut events = thread.try_subscribe(SubscribeParams::channels(&["updates"]));
+//!     while let Some(item) = events.next().await {
+//!         match item {
+//!             Ok(event) => println!("{event}"),
+//!             Err(error @ SubscriptionError::Overflow { .. }) => {
+//!                 // Events were lost; reconcile state before continuing.
+//!                 return Err(error.into());
+//!             }
+//!             Err(SubscriptionError::RunStart(error) | SubscriptionError::Transport(error)) => {
+//!                 return Err(error.into());
+//!             }
+//!         }
+//!     }
+//!     Ok(())
+//! }.await;
+//! thread.close().await;
+//! client.aclose().await;
+//! result
+//! # }
+//! ```
+//!
+//! `run_start_timeout` bounds a subscription's wait for an *in-flight*
+//! `run.start`, not the overall stream or the start request itself. A normal
+//! end can mean completion or interruption. The legacy `subscribe` and derived
+//! event streams end on error without exposing it; use `try_subscribe` when
+//! distinguishing failure matters. Dropping a subscription unregisters it.
+//!
+//! # Features
+//!
+//! The default features are `rustls` (HTTPS and secure WebSockets) and
+//! `blocking` (the synchronous client). Plain HTTP and asynchronous APIs work
+//! without default features. For example, use
+//! `quantum-agent-sdk = { version = "...", default-features = false, features = ["rustls"] }`
+//! for TLS without the blocking client. The `blocking` module is only available
+//! when that feature is enabled.
 
 #![forbid(unsafe_code)]
 

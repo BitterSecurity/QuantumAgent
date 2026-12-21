@@ -228,10 +228,37 @@ pub(crate) enum Terminal {
     Errored(Error),
 }
 
+/// Maximum number of events buffered per shared subscription.
+pub const SUBSCRIPTION_CAPACITY: usize = 256;
+
+/// Why a fallible subscription ended unsuccessfully.
+#[derive(Clone, Debug)]
+pub enum SubscriptionError {
+    /// The reader fell behind and at least one event was not delivered.
+    Overflow { capacity: usize },
+    /// The in-flight `run.start` failed or timed out.
+    RunStart(Error),
+    /// The shared event transport failed.
+    Transport(Error),
+}
+
+impl std::fmt::Display for SubscriptionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Overflow { capacity } => write!(f, "subscription backlog exceeded {capacity} events"),
+            Self::RunStart(e) => write!(f, "run.start failed: {e}"),
+            Self::Transport(e) => write!(f, "subscription transport failed: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for SubscriptionError {}
+
 struct Sub {
     id: u64,
     params: SubscribeParams,
-    tx: mpsc::UnboundedSender<Option<Value>>,
+    tx: mpsc::Sender<Value>,
+    error: watch::Sender<Option<SubscriptionError>>,
 }
 
 #[derive(Default)]
@@ -319,7 +346,7 @@ pub struct ThreadStreamOptions {
     /// `transport=`: SSE (default) or WebSocket event streams.
     pub transport: Transport,
     /// `run_start_timeout=`: how long a subscription waits for an in-flight `run.start`
-    /// (`None` = as long as it takes); on timeout the subscription ends without events.
+    /// (`None` = as long as it takes); see [`ThreadStream::try_subscribe`] for errors.
     pub run_start_timeout: Option<Duration>,
 }
 
@@ -331,6 +358,9 @@ pub struct ThreadStream {
 
 /// A stream of raw protocol events (dicts `{type, event_id, seq, method, params}`).
 pub type EventStream = Pin<Box<dyn Stream<Item = Value> + Send>>;
+
+/// A subscription that reports backlog overflow, run-start, and transport errors.
+pub type FallibleEventStream = Pin<Box<dyn Stream<Item = std::result::Result<Value, SubscriptionError>> + Send>>;
 
 impl ThreadStream {
     /// `client.threads.stream(thread_id, assistant_id=…)` + `__aenter__`. Without a thread id a
@@ -456,7 +486,7 @@ impl ThreadStream {
                     return r;
                 }
                 if rx.changed().await.is_err() {
-                    return Ok(());
+                    return Err(Error::Runtime("run.start was cancelled before completing".into()));
                 }
             }
         };
@@ -523,17 +553,36 @@ impl ThreadStream {
     }
 
     /// `thread.subscribe(channels, namespaces=…, depth=…)`: events of the shared SSE that match;
-    /// ends when the root run ends or pauses at an interrupt.
+    /// ends when the root run ends or pauses at an interrupt. Errors end this legacy stream;
+    /// use [`Self::try_subscribe`] to distinguish failure from a normal end.
     pub fn subscribe(&self, params: SubscribeParams) -> EventStream {
+        Box::pin(self.try_subscribe(params).take_while(|e| futures_util::future::ready(e.is_ok())).map(|e| e.expect("checked above")))
+    }
+
+    /// Subscribe with observable errors. A slow reader receives buffered events followed by
+    /// [`SubscriptionError::Overflow`]; other subscribers continue independently.
+    pub fn try_subscribe(&self, params: SubscribeParams) -> FallibleEventStream {
         let this = self.clone();
         Box::pin(async_stream::stream! {
-            let (id, mut rx) = this.register(params.clone());
+            let (id, mut rx, error) = this.register(params.clone());
             let _guard = SubGuard { sh: this.sh.clone(), id };
-            if !this.sh.closed.load(Ordering::SeqCst) && this.await_run_start_gate().await.is_ok() {
-                this.reconcile(&params);
-                while let Some(Some(e)) = rx.recv().await {
-                    yield e;
-                }
+            if this.sh.closed.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Err(e) = this.await_run_start_gate().await {
+                yield Err(SubscriptionError::RunStart(e));
+                return;
+            }
+            if this.sh.closed.load(Ordering::SeqCst) {
+                return;
+            }
+            this.reconcile(id, &params);
+            while let Some(e) = rx.recv().await {
+                yield Ok(e);
+            }
+            let terminal_error = error.borrow().clone();
+            if let Some(e) = terminal_error {
+                yield Err(e);
             }
         })
     }
@@ -543,15 +592,15 @@ impl ThreadStream {
         let this = self.clone();
         Box::pin(async_stream::stream! {
             let params = SubscribeParams::channels(&["values"]);
-            let (id, mut rx) = this.register(params.clone());
+            let (id, mut rx, _error) = this.register(params.clone());
             let _guard = SubGuard { sh: this.sh.clone(), id };
             if this.await_run_start_gate().await.is_err() {
                 return;
             }
-            this.reconcile(&params);
+            this.reconcile(id, &params);
             if let Ok(state) = this.fetch_state().await {
                 yield state.get("values").cloned().unwrap_or(Value::Null);
-                while let Some(Some(e)) = rx.recv().await {
+                while let Some(e) = rx.recv().await {
                     if e.get("method").and_then(Value::as_str) == Some("values")
                         && let Some(d) = e.pointer("/params/data").filter(|d| !d.is_null())
                     {
@@ -625,13 +674,11 @@ impl ThreadStream {
         if self.sh.closed.swap(true, Ordering::SeqCst) {
             return;
         }
-        let (fanout, watcher, subs) = {
+        let (fanout, watcher) = {
             let mut st = self.sh.st.lock().unwrap();
-            (st.fanout.take(), st.watcher.take(), std::mem::take(&mut st.subs))
+            st.subs.clear();
+            (st.fanout.take(), st.watcher.take())
         };
-        for s in subs {
-            let _ = s.tx.send(None);
-        }
         for t in [fanout, watcher].into_iter().flatten() {
             t.abort();
         }
@@ -645,18 +692,25 @@ impl ThreadStream {
         self.sh.http.get(&format!("/threads/{}/state", q(&self.sh.thread_id)), &Vec::new(), h.as_ref(), None).await
     }
 
-    fn register(&self, params: SubscribeParams) -> (u64, mpsc::UnboundedReceiver<Option<Value>>) {
+    fn register(&self, params: SubscribeParams) -> (u64, mpsc::Receiver<Value>, watch::Receiver<Option<SubscriptionError>>) {
         let id = self.sh.next_sub.fetch_add(1, Ordering::SeqCst);
-        let (tx, rx) = mpsc::unbounded_channel();
-        self.sh.st.lock().unwrap().subs.push(Sub { id, params, tx });
-        (id, rx)
+        let (tx, rx) = mpsc::channel(SUBSCRIPTION_CAPACITY);
+        let (error, error_rx) = watch::channel(None);
+        let mut st = self.sh.st.lock().unwrap();
+        if !self.sh.closed.load(Ordering::SeqCst) {
+            st.subs.push(Sub { id, params, tx, error });
+        }
+        (id, rx, error_rx)
     }
 
 
     /// `_reconcile_stream`: make the shared SSE cover `candidate`, re-opening it with the union
     /// (plus `lifecycle`) and `since=<cursor>` if needed.
-    fn reconcile(&self, candidate: &SubscribeParams) {
+    fn reconcile(&self, id: u64, candidate: &SubscribeParams) {
         let mut st = self.sh.st.lock().unwrap();
+        if self.sh.closed.load(Ordering::SeqCst) || !st.subs.iter().any(|s| s.id == id) {
+            return;
+        }
         if st.shared_filter.as_ref().is_some_and(|f| filter_covers(f, candidate)) && st.fanout.as_ref().is_some_and(|t| !t.is_finished()) {
             return;
         }
@@ -736,10 +790,32 @@ fn open_event_stream(sh: &Arc<Shared>, p: &SubscribeParams, since: Option<i64>) 
     }
 }
 
-fn signal_paused(sh: &Shared) {
-    for s in sh.st.lock().unwrap().subs.iter() {
-        let _ = s.tx.send(None);
+fn end_subscriptions(sh: &Shared, error: Option<SubscriptionError>) {
+    for s in sh.st.lock().unwrap().subs.drain(..) {
+        if let Some(e) = &error {
+            s.error.send_replace(Some(e.clone()));
+        }
     }
+}
+
+fn signal_paused(sh: &Shared) {
+    end_subscriptions(sh, None);
+}
+
+fn dispatch_event(st: &mut St, e: &Value) {
+    st.subs.retain(|sub| {
+        if !matches_subscription(e, &sub.params) {
+            return true;
+        }
+        match sub.tx.try_send(e.clone()) {
+            Ok(()) => true,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                sub.error.send_replace(Some(SubscriptionError::Overflow { capacity: SUBSCRIPTION_CAPACITY }));
+                false
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
+        }
+    });
 }
 
 /// `_fanout`: the shared SSE's single consumer; routes events, ends subscriptions at the root
@@ -775,11 +851,7 @@ async fn fanout(sh: Arc<Shared>, filter: SubscribeParams, since: Option<i64>, ge
                 {
                     st.cursor = Some(seq);
                 }
-                for sub in st.subs.iter() {
-                    if matches_subscription(&e, &sub.params) {
-                        let _ = sub.tx.send(Some(e.clone()));
-                    }
-                }
+                dispatch_event(&mut st, &e);
             }
             if is_root_terminal(&e) {
                 signal_paused(&sh);
@@ -794,7 +866,11 @@ async fn fanout(sh: Arc<Shared>, filter: SubscribeParams, since: Option<i64>, ge
                 attempts += 1;
                 since = sh.st.lock().unwrap().cursor;
             }
-            _ => break,
+            Some(err) => {
+                end_subscriptions(&sh, Some(SubscriptionError::Transport(err)));
+                return;
+            }
+            None => break,
         }
     }
     signal_paused(&sh);
@@ -943,5 +1019,99 @@ mod tests {
         let w = compute_union_filter(&[a.clone(), SubscribeParams::channels(&["lifecycle"])]);
         assert_eq!((w.namespaces, w.depth), (None, None));
         assert!(!filter_covers(&a, &SubscribeParams::channels(&["values"])));
+    }
+
+    fn test_stream(timeout: Option<Duration>) -> ThreadStream {
+        let http = crate::build_http(Some("http://127.0.0.1:1"), crate::ApiKey::None, None, None).unwrap();
+        ThreadStream::open(http, None, "agent", ThreadStreamOptions { run_start_timeout: timeout, ..Default::default() })
+    }
+
+    #[tokio::test]
+    async fn slow_subscriber_reports_overflow_without_blocking_other_subscribers() {
+        let thread = test_stream(None);
+        let params = SubscribeParams::channels(&["values"]);
+        let mut slow = thread.try_subscribe(params.clone());
+        let mut fast = thread.try_subscribe(params);
+        assert!(futures_util::poll!(slow.next()).is_pending());
+        assert!(futures_util::poll!(fast.next()).is_pending());
+
+        for i in 0..=SUBSCRIPTION_CAPACITY {
+            let event = json!({"method": "values", "params": {"data": i}});
+            dispatch_event(&mut thread.sh.st.lock().unwrap(), &event);
+            assert_eq!(fast.next().await.unwrap().unwrap(), event);
+        }
+        for i in 0..SUBSCRIPTION_CAPACITY {
+            assert_eq!(slow.next().await.unwrap().unwrap()["params"]["data"], i);
+        }
+        assert!(matches!(slow.next().await, Some(Err(SubscriptionError::Overflow { capacity: SUBSCRIPTION_CAPACITY }))));
+        assert!(slow.next().await.is_none());
+        signal_paused(&thread.sh);
+        assert!(fast.next().await.is_none());
+        thread.close().await;
+    }
+
+    #[tokio::test]
+    async fn run_start_gate_errors_are_observable_and_unregister() {
+        let thread = test_stream(None);
+        let (tx, rx) = watch::channel(None);
+        *thread.sh.run_start_gate.lock().unwrap() = Some((1, rx));
+        let mut stream = thread.try_subscribe(SubscribeParams::channels(&["values"]));
+        assert!(futures_util::poll!(stream.next()).is_pending());
+        tx.send(Some(Err(Error::Runtime("start rejected".into())))).unwrap();
+        assert!(matches!(stream.next().await, Some(Err(SubscriptionError::RunStart(Error::Runtime(message)))) if message == "start rejected"));
+        assert!(stream.next().await.is_none());
+        assert!(thread.sh.st.lock().unwrap().subs.is_empty());
+
+        let (tx, rx) = watch::channel(None);
+        *thread.sh.run_start_gate.lock().unwrap() = Some((2, rx));
+        let mut stream = thread.try_subscribe(SubscribeParams::channels(&["values"]));
+        assert!(futures_util::poll!(stream.next()).is_pending());
+        drop(tx);
+        assert!(matches!(stream.next().await, Some(Err(SubscriptionError::RunStart(Error::Runtime(message)))) if message.contains("cancelled")));
+        assert!(stream.next().await.is_none());
+        thread.close().await;
+    }
+
+    #[tokio::test]
+    async fn run_start_timeout_is_observable_and_legacy_stream_ends() {
+        let thread = test_stream(Some(Duration::ZERO));
+        let (_tx, rx) = watch::channel(None);
+        *thread.sh.run_start_gate.lock().unwrap() = Some((1, rx));
+        let params = SubscribeParams::channels(&["values"]);
+        let mut stream = thread.try_subscribe(params.clone());
+        assert!(matches!(stream.next().await, Some(Err(SubscriptionError::RunStart(Error::Transport { kind: crate::TransportKind::Timeout, .. })))));
+        assert!(stream.next().await.is_none());
+        assert!(thread.subscribe(params).next().await.is_none());
+        assert!(thread.sh.st.lock().unwrap().subs.is_empty());
+        thread.close().await;
+    }
+
+    #[tokio::test]
+    async fn closing_while_waiting_for_run_start_does_not_reopen_fanout() {
+        let thread = test_stream(None);
+        let (tx, rx) = watch::channel(None);
+        *thread.sh.run_start_gate.lock().unwrap() = Some((1, rx));
+        let mut stream = thread.try_subscribe(SubscribeParams::channels(&["values"]));
+        assert!(futures_util::poll!(stream.next()).is_pending());
+        thread.close().await;
+        tx.send(Some(Ok(()))).unwrap();
+        assert!(stream.next().await.is_none());
+        assert!(thread.sh.st.lock().unwrap().fanout.is_none());
+    }
+
+    #[tokio::test]
+    async fn dropped_subscription_unregisters_and_terminal_error_is_delivered() {
+        let thread = test_stream(None);
+        let params = SubscribeParams::channels(&["values"]);
+        let mut dropped = thread.try_subscribe(params.clone());
+        let mut stream = thread.try_subscribe(params);
+        assert!(futures_util::poll!(dropped.next()).is_pending());
+        assert!(futures_util::poll!(stream.next()).is_pending());
+        drop(dropped);
+        assert_eq!(thread.sh.st.lock().unwrap().subs.len(), 1);
+        end_subscriptions(&thread.sh, Some(SubscriptionError::Transport(Error::Runtime("disconnected".into()))));
+        assert!(matches!(stream.next().await, Some(Err(SubscriptionError::Transport(Error::Runtime(message)))) if message == "disconnected"));
+        assert!(stream.next().await.is_none());
+        thread.close().await;
     }
 }
