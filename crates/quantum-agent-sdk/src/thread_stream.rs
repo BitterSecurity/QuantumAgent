@@ -31,7 +31,17 @@ use crate::errors::{Error, Result};
 use crate::http::{Headers, HttpClient, quote_path_param as q};
 
 /// Every public channel (`_ALL_CHANNELS`): what [`ThreadStream::events`] subscribes to.
-pub const ALL_CHANNELS: [&str; 9] = ["values", "updates", "messages", "tools", "lifecycle", "input", "checkpoints", "tasks", "custom"];
+pub const ALL_CHANNELS: [&str; 9] = [
+    "values",
+    "updates",
+    "messages",
+    "tools",
+    "lifecycle",
+    "input",
+    "checkpoints",
+    "tasks",
+    "custom",
+];
 
 /// The event transport of a thread stream (`transport="sse" | "websocket"`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,7 +63,10 @@ pub struct SubscribeParams {
 
 impl SubscribeParams {
     pub fn channels<S: AsRef<str>>(channels: &[S]) -> Self {
-        SubscribeParams { channels: channels.iter().map(|c| c.as_ref().to_string()).collect(), ..Default::default() }
+        SubscribeParams {
+            channels: channels.iter().map(|c| c.as_ref().to_string()).collect(),
+            ..Default::default()
+        }
     }
 
     /// The request body (`build_event_stream_body`).
@@ -83,21 +96,37 @@ fn normalize_segment(s: &str) -> &str {
 /// stripping the candidate's `:<id>` suffix.
 pub fn is_prefix_match(ns: &[String], prefix: &[String]) -> bool {
     prefix.len() <= ns.len()
-        && prefix.iter().zip(ns).all(|(seg, cand)| cand == seg || (!seg.contains(':') && normalize_segment(cand) == seg))
+        && prefix.iter().zip(ns).all(|(seg, cand)| {
+            cand == seg || (!seg.contains(':') && normalize_segment(cand) == seg)
+        })
 }
 
 /// `namespace_matches`.
-pub fn namespace_matches(ns: &[String], prefixes: Option<&[Vec<String>]>, depth: Option<i64>) -> bool {
-    let Some(prefixes) = prefixes.filter(|p| !p.is_empty()) else { return true };
-    prefixes.iter().any(|p| is_prefix_match(ns, p) && depth.is_none_or(|d| (ns.len() - p.len()) as i64 <= d))
+pub fn namespace_matches(
+    ns: &[String],
+    prefixes: Option<&[Vec<String>]>,
+    depth: Option<i64>,
+) -> bool {
+    let Some(prefixes) = prefixes.filter(|p| !p.is_empty()) else {
+        return true;
+    };
+    prefixes
+        .iter()
+        .any(|p| is_prefix_match(ns, p) && depth.is_none_or(|d| (ns.len() - p.len()) as i64 <= d))
 }
 
 /// `infer_channel`: the subscription channel of an event's `method`.
 pub fn infer_channel(event: &Value) -> Option<String> {
     let method = event.get("method")?.as_str()?;
     match method {
-        "values" | "checkpoints" | "updates" | "messages" | "tools" | "lifecycle" | "tasks" => Some(method.to_string()),
-        "custom" => match event.pointer("/params/data/name").and_then(Value::as_str).filter(|n| !n.is_empty()) {
+        "values" | "checkpoints" | "updates" | "messages" | "tools" | "lifecycle" | "tasks" => {
+            Some(method.to_string())
+        }
+        "custom" => match event
+            .pointer("/params/data/name")
+            .and_then(Value::as_str)
+            .filter(|n| !n.is_empty())
+        {
             Some(n) => Some(format!("custom:{n}")),
             None => Some("custom".into()),
         },
@@ -110,14 +139,22 @@ fn event_ns(event: &Value) -> Vec<String> {
     event
         .pointer("/params/namespace")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
 /// `matches_subscription`.
 pub fn matches_subscription(event: &Value, p: &SubscribeParams) -> bool {
-    let Some(ch) = infer_channel(event) else { return false };
-    if !p.channels.contains(&ch) && !(ch.starts_with("custom:") && p.channels.iter().any(|c| c == "custom")) {
+    let Some(ch) = infer_channel(event) else {
+        return false;
+    };
+    if !p.channels.contains(&ch)
+        && !(ch.starts_with("custom:") && p.channels.iter().any(|c| c == "custom"))
+    {
         return false;
     }
     namespace_matches(&event_ns(event), p.namespaces.as_deref(), p.depth)
@@ -176,7 +213,9 @@ pub fn filter_covers(c: &SubscribeParams, t: &SubscribeParams) -> bool {
             (Some(cd), Some(td)) => td <= cd,
         };
     };
-    let Some(tns) = &t.namespaces else { return false };
+    let Some(tns) = &t.namespaces else {
+        return false;
+    };
     tns.iter().all(|tp| {
         cns.iter().any(|cp| {
             is_prefix_match(tp, cp)
@@ -192,16 +231,23 @@ pub fn filter_covers(c: &SubscribeParams, t: &SubscribeParams) -> bool {
 fn is_root_terminal(event: &Value) -> bool {
     event.get("method").and_then(Value::as_str) == Some("lifecycle")
         && event_ns(event).is_empty()
-        && matches!(event.pointer("/params/data/event").and_then(Value::as_str), Some("completed" | "failed"))
+        && matches!(
+            event.pointer("/params/data/event").and_then(Value::as_str),
+            Some("completed" | "failed")
+        )
 }
 
 /// `stream_error_frame`: an unsolicited `{"type": "error", "id": null}` frame.
 fn error_frame(event: &Value) -> Option<Error> {
-    (event.get("type").and_then(Value::as_str) == Some("error") && event.get("id").is_none_or(Value::is_null)).then(|| protocol_error(event))
+    (event.get("type").and_then(Value::as_str) == Some("error")
+        && event.get("id").is_none_or(Value::is_null))
+    .then(|| protocol_error(event))
 }
 
 fn protocol_error(r: &Value) -> Error {
-    let code = r.get("error").map_or("unknown".to_string(), |v| v.as_str().map_or_else(|| v.to_string(), String::from));
+    let code = r.get("error").map_or("unknown".to_string(), |v| {
+        v.as_str().map_or_else(|| v.to_string(), String::from)
+    });
     let msg = r.get("message").and_then(Value::as_str).unwrap_or("");
     Error::Runtime(format!("Protocol error [{code}]: {msg}"))
 }
@@ -209,7 +255,8 @@ fn protocol_error(r: &Value) -> Error {
 /// `is_non_retryable_stream_error`: a 4xx other than 408/429 (the response status, the
 /// refused WebSocket upgrade's, or a WebSocket close code minus 4000).
 fn non_retryable(e: &Error) -> bool {
-    e.stream_status().is_some_and(|s| (400..500).contains(&s) && s != 408 && s != 429)
+    e.stream_status()
+        .is_some_and(|s| (400..500).contains(&s) && s != 408 && s != 429)
 }
 
 // -------------------------------------------------------------------------- stream
@@ -245,7 +292,9 @@ pub enum SubscriptionError {
 impl std::fmt::Display for SubscriptionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Overflow { capacity } => write!(f, "subscription backlog exceeded {capacity} events"),
+            Self::Overflow { capacity } => {
+                write!(f, "subscription backlog exceeded {capacity} events")
+            }
             Self::RunStart(e) => write!(f, "run.start failed: {e}"),
             Self::Transport(e) => write!(f, "subscription transport failed: {e}"),
         }
@@ -312,7 +361,10 @@ impl Shared {
     }
     pub(crate) fn unregister_messages(&self, keys: &[u64]) {
         if !keys.is_empty() {
-            self.active_messages.lock().unwrap().retain(|s| !keys.contains(&s.key()));
+            self.active_messages
+                .lock()
+                .unwrap()
+                .retain(|s| !keys.contains(&s.key()));
         }
     }
     pub(crate) fn register_tool(&self, h: &crate::projections::ToolCallHandle) {
@@ -320,7 +372,10 @@ impl Shared {
     }
     pub(crate) fn unregister_tools(&self, keys: &[u64]) {
         if !keys.is_empty() {
-            self.active_tools.lock().unwrap().retain(|h| !keys.contains(&h.key()));
+            self.active_tools
+                .lock()
+                .unwrap()
+                .retain(|h| !keys.contains(&h.key()));
         }
     }
     /// `_fail_active_message_streams` + `_fail_active_tool_calls`.
@@ -334,7 +389,11 @@ impl Shared {
     }
     /// `_activate_root_messages_inbox`.
     pub(crate) fn activate_root_messages_inbox(&self) -> Arc<crate::projections::Inbox> {
-        self.root_messages_inbox.lock().unwrap().get_or_insert_with(Default::default).clone()
+        self.root_messages_inbox
+            .lock()
+            .unwrap()
+            .get_or_insert_with(Default::default)
+            .clone()
     }
 }
 
@@ -360,12 +419,18 @@ pub struct ThreadStream {
 pub type EventStream = Pin<Box<dyn Stream<Item = Value> + Send>>;
 
 /// A subscription that reports backlog overflow, run-start, and transport errors.
-pub type FallibleEventStream = Pin<Box<dyn Stream<Item = std::result::Result<Value, SubscriptionError>> + Send>>;
+pub type FallibleEventStream =
+    Pin<Box<dyn Stream<Item = std::result::Result<Value, SubscriptionError>> + Send>>;
 
 impl ThreadStream {
     /// `client.threads.stream(thread_id, assistant_id=…)` + `__aenter__`. Without a thread id a
     /// UUIDv4 is minted (the server creates the thread on the first `run.start`).
-    pub fn open(http: HttpClient, thread_id: Option<&str>, assistant_id: &str, o: ThreadStreamOptions) -> Self {
+    pub fn open(
+        http: HttpClient,
+        thread_id: Option<&str>,
+        assistant_id: &str,
+        o: ThreadStreamOptions,
+    ) -> Self {
         let explicit = thread_id.is_some();
         let sh = Arc::new(Shared {
             http,
@@ -429,18 +494,33 @@ impl ThreadStream {
         self.check_open()?;
         let id = self.sh.next_cmd.fetch_add(1, Ordering::SeqCst);
         let body = json!({"id": id, "method": method, "params": params});
-        let (status, bytes) = self.sh.http.post_raw(&format!("/threads/{}/commands", q(&self.sh.thread_id)), &body, &self.sh.headers).await?;
+        let (status, bytes) = self
+            .sh
+            .http
+            .post_raw(
+                &format!("/threads/{}/commands", q(&self.sh.thread_id)),
+                &body,
+                &self.sh.headers,
+            )
+            .await?;
         if status == 202 || status == 204 {
             return Ok(json!({}));
         }
-        let resp: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Runtime("Protocol command did not return a valid response.".into()))?;
+        let resp: Value = serde_json::from_slice(&bytes).map_err(|_| {
+            Error::Runtime("Protocol command did not return a valid response.".into())
+        })?;
         if !resp.as_object().is_some_and(|o| o.contains_key("id")) {
-            return Err(Error::Runtime("Protocol command did not return a valid response.".into()));
+            return Err(Error::Runtime(
+                "Protocol command did not return a valid response.".into(),
+            ));
         }
         if resp.get("type").and_then(Value::as_str) == Some("error") {
             return Err(protocol_error(&resp));
         }
-        if let Some(seq) = resp.pointer("/meta/applied_through_seq").and_then(Value::as_i64) {
+        if let Some(seq) = resp
+            .pointer("/meta/applied_through_seq")
+            .and_then(Value::as_i64)
+        {
             let mut st = self.sh.st.lock().unwrap();
             if st.cursor.is_none_or(|c| seq > c) {
                 st.cursor = Some(seq);
@@ -450,10 +530,21 @@ impl ThreadStream {
     }
 
     /// `thread.run.start(input=…, config=…, metadata=…, langsmith_tracing=…)`: `{"run_id": …}`.
-    pub async fn run_start(&self, input: Option<Value>, config: Option<Value>, metadata: Option<Value>, langsmith_tracing: Option<Value>) -> Result<Value> {
+    pub async fn run_start(
+        &self,
+        input: Option<Value>,
+        config: Option<Value>,
+        metadata: Option<Value>,
+        langsmith_tracing: Option<Value>,
+    ) -> Result<Value> {
         let mut p = Map::new();
         p.insert("assistant_id".into(), json!(self.sh.assistant_id));
-        for (k, v) in [("input", input), ("config", config), ("metadata", metadata), ("langsmith_tracer", langsmith_tracing)] {
+        for (k, v) in [
+            ("input", input),
+            ("config", config),
+            ("metadata", metadata),
+            ("langsmith_tracer", langsmith_tracing),
+        ] {
             if let Some(v) = v.filter(|v| !v.is_null()) {
                 p.insert(k.into(), v);
             }
@@ -479,20 +570,30 @@ impl ThreadStream {
     /// `_await_run_start_gate`: wait for an in-flight `run.start` (bounded by
     /// `run_start_timeout`); its error, or a timeout, is returned.
     async fn await_run_start_gate(&self) -> Result<()> {
-        let Some((_, mut rx)) = self.sh.run_start_gate.lock().unwrap().clone() else { return Ok(()) };
+        let Some((_, mut rx)) = self.sh.run_start_gate.lock().unwrap().clone() else {
+            return Ok(());
+        };
         let wait = async {
             loop {
                 if let Some(r) = rx.borrow_and_update().clone() {
                     return r;
                 }
                 if rx.changed().await.is_err() {
-                    return Err(Error::Runtime("run.start was cancelled before completing".into()));
+                    return Err(Error::Runtime(
+                        "run.start was cancelled before completing".into(),
+                    ));
                 }
             }
         };
         match self.sh.run_start_timeout {
             None => wait.await,
-            Some(t) => tokio::time::timeout(t, wait).await.map_err(|_| Error::Transport { kind: crate::errors::TransportKind::Timeout, message: "TimeoutError: run.start did not finish within run_start_timeout".into() })?,
+            Some(t) => tokio::time::timeout(t, wait)
+                .await
+                .map_err(|_| Error::Transport {
+                    kind: crate::errors::TransportKind::Timeout,
+                    message: "TimeoutError: run.start did not finish within run_start_timeout"
+                        .into(),
+                })?,
         }
     }
 
@@ -521,7 +622,11 @@ impl ThreadStream {
                 Error::Runtime(format!("thread.run.respond: interrupt_id '{id}' does not match any outstanding interrupt in `thread.interrupts`."))
             })?,
         };
-        self.send_command("input.respond", json!({"interrupt_id": m.interrupt_id, "namespace": m.namespace, "response": response})).await
+        self.send_command(
+            "input.respond",
+            json!({"interrupt_id": m.interrupt_id, "namespace": m.namespace, "response": response}),
+        )
+        .await
     }
 
     /// `thread.agent.get_tree(xray=…)`: `GET /assistants/{id}/graph`.
@@ -532,7 +637,15 @@ impl ThreadStream {
             params.push(("xray".to_string(), x));
         }
         let h = (!self.sh.headers.is_empty()).then(|| self.sh.headers.clone());
-        self.sh.http.get(&format!("/assistants/{}/graph", q(&self.sh.assistant_id)), &params, h.as_ref(), None).await
+        self.sh
+            .http
+            .get(
+                &format!("/assistants/{}/graph", q(&self.sh.assistant_id)),
+                &params,
+                h.as_ref(),
+                None,
+            )
+            .await
     }
 
     /// `thread.events`: an independent stream of every channel (not shared, not ended by the
@@ -556,7 +669,11 @@ impl ThreadStream {
     /// ends when the root run ends or pauses at an interrupt. Errors end this legacy stream;
     /// use [`Self::try_subscribe`] to distinguish failure from a normal end.
     pub fn subscribe(&self, params: SubscribeParams) -> EventStream {
-        Box::pin(self.try_subscribe(params).take_while(|e| futures_util::future::ready(e.is_ok())).map(|e| e.expect("checked above")))
+        Box::pin(
+            self.try_subscribe(params)
+                .take_while(|e| futures_util::future::ready(e.is_ok()))
+                .map(|e| e.expect("checked above")),
+        )
     }
 
     /// Subscribe with observable errors. A slow reader receives buffered events followed by
@@ -618,7 +735,12 @@ impl ThreadStream {
         let s = self.subscribe(SubscribeParams::channels(&[channel]));
         Box::pin(s.filter_map(move |e| {
             let m = method.clone();
-            async move { (e.get("method").and_then(Value::as_str) == Some(m.as_str())).then(|| e.pointer("/params/data").cloned()).flatten().filter(|d| !d.is_null()) }
+            async move {
+                (e.get("method").and_then(Value::as_str) == Some(m.as_str()))
+                    .then(|| e.pointer("/params/data").cloned())
+                    .flatten()
+                    .filter(|d| !d.is_null())
+            }
         }))
     }
 
@@ -638,7 +760,9 @@ impl ThreadStream {
     async fn output_inner(&self, timeout: Option<Duration>) -> Result<Value> {
         if self.sh.explicit && !self.sh.st.lock().unwrap().run_seen {
             let state = self.fetch_state().await?;
-            if state.get("next").is_none_or(|n| !crate::util::truthy(n)) && state.get("tasks").is_none_or(|t| !crate::util::truthy(t)) {
+            if state.get("next").is_none_or(|n| !crate::util::truthy(n))
+                && state.get("tasks").is_none_or(|t| !crate::util::truthy(t))
+            {
                 return Ok(state.get("values").cloned().unwrap_or(Value::Null));
             }
         }
@@ -661,12 +785,22 @@ impl ThreadStream {
         };
         let t = match timeout {
             None => wait.await?,
-            Some(d) => tokio::time::timeout(d, wait).await.map_err(|_| Error::Transport { kind: crate::errors::TransportKind::Timeout, message: "TimeoutError: the run did not end within the output timeout".into() })??,
+            Some(d) => tokio::time::timeout(d, wait)
+                .await
+                .map_err(|_| Error::Transport {
+                    kind: crate::errors::TransportKind::Timeout,
+                    message: "TimeoutError: the run did not end within the output timeout".into(),
+                })??,
         };
         if let Terminal::Errored(e) = t {
             return Err(e);
         }
-        Ok(self.fetch_state().await?.get("values").cloned().unwrap_or(Value::Null))
+        Ok(self
+            .fetch_state()
+            .await?
+            .get("values")
+            .cloned()
+            .unwrap_or(Value::Null))
     }
 
     /// `close()`: stop every stream of the session. Idempotent.
@@ -682,27 +816,48 @@ impl ThreadStream {
         for t in [fanout, watcher].into_iter().flatten() {
             t.abort();
         }
-        self.sh.fail_active(&Error::Runtime("CancelledError: the thread stream was closed".into()));
+        self.sh.fail_active(&Error::Runtime(
+            "CancelledError: the thread stream was closed".into(),
+        ));
         // wake `output()` waiters: dropping the sender closes their receivers
         *self.sh.run_done.lock().unwrap() = watch::channel(None).0;
     }
 
     async fn fetch_state(&self) -> Result<Value> {
         let h = (!self.sh.headers.is_empty()).then(|| self.sh.headers.clone());
-        self.sh.http.get(&format!("/threads/{}/state", q(&self.sh.thread_id)), &Vec::new(), h.as_ref(), None).await
+        self.sh
+            .http
+            .get(
+                &format!("/threads/{}/state", q(&self.sh.thread_id)),
+                &Vec::new(),
+                h.as_ref(),
+                None,
+            )
+            .await
     }
 
-    fn register(&self, params: SubscribeParams) -> (u64, mpsc::Receiver<Value>, watch::Receiver<Option<SubscriptionError>>) {
+    fn register(
+        &self,
+        params: SubscribeParams,
+    ) -> (
+        u64,
+        mpsc::Receiver<Value>,
+        watch::Receiver<Option<SubscriptionError>>,
+    ) {
         let id = self.sh.next_sub.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel(SUBSCRIPTION_CAPACITY);
         let (error, error_rx) = watch::channel(None);
         let mut st = self.sh.st.lock().unwrap();
         if !self.sh.closed.load(Ordering::SeqCst) {
-            st.subs.push(Sub { id, params, tx, error });
+            st.subs.push(Sub {
+                id,
+                params,
+                tx,
+                error,
+            });
         }
         (id, rx, error_rx)
     }
-
 
     /// `_reconcile_stream`: make the shared SSE cover `candidate`, re-opening it with the union
     /// (plus `lifecycle`) and `since=<cursor>` if needed.
@@ -711,7 +866,12 @@ impl ThreadStream {
         if self.sh.closed.load(Ordering::SeqCst) || !st.subs.iter().any(|s| s.id == id) {
             return;
         }
-        if st.shared_filter.as_ref().is_some_and(|f| filter_covers(f, candidate)) && st.fanout.as_ref().is_some_and(|t| !t.is_finished()) {
+        if st
+            .shared_filter
+            .as_ref()
+            .is_some_and(|f| filter_covers(f, candidate))
+            && st.fanout.as_ref().is_some_and(|t| !t.is_finished())
+        {
             return;
         }
         let mut filters: Vec<SubscribeParams> = st.subs.iter().map(|s| s.params.clone()).collect();
@@ -760,13 +920,27 @@ impl Drop for SubGuard {
 /// `open_event_stream`: one filtered event stream. SSE: parts whose data is a dict are the
 /// events. WebSocket: see [`crate::ws`]; the handshake carries the client's default headers,
 /// the session's headers and the client's cookies for the stream URL.
-fn open_event_stream(sh: &Arc<Shared>, p: &SubscribeParams, since: Option<i64>) -> Pin<Box<dyn Stream<Item = Result<Value>> + Send + 'static>> {
+fn open_event_stream(
+    sh: &Arc<Shared>,
+    p: &SubscribeParams,
+    since: Option<i64>,
+) -> Pin<Box<dyn Stream<Item = Result<Value>> + Send + 'static>> {
     let path = format!("/threads/{}/stream/events", q(&sh.thread_id));
     match sh.transport {
         Transport::Sse => {
             let mut headers = sh.headers.clone();
-            crate::http::merge_headers(&mut headers, &vec![("content-type".into(), "application/json".into())]);
-            let s = sh.http.stream(&path, Method::POST, Some(p.body(since)), Vec::new(), Some(headers), None);
+            crate::http::merge_headers(
+                &mut headers,
+                &vec![("content-type".into(), "application/json".into())],
+            );
+            let s = sh.http.stream(
+                &path,
+                Method::POST,
+                Some(p.body(since)),
+                Vec::new(),
+                Some(headers),
+                None,
+            );
             Box::pin(s.filter_map(|r| async move {
                 match r {
                     Ok(part) => part.data.is_object().then_some(Ok(part.data)),
@@ -810,7 +984,9 @@ fn dispatch_event(st: &mut St, e: &Value) {
         match sub.tx.try_send(e.clone()) {
             Ok(()) => true,
             Err(mpsc::error::TrySendError::Full(_)) => {
-                sub.error.send_replace(Some(SubscriptionError::Overflow { capacity: SUBSCRIPTION_CAPACITY }));
+                sub.error.send_replace(Some(SubscriptionError::Overflow {
+                    capacity: SUBSCRIPTION_CAPACITY,
+                }));
                 false
             }
             Err(mpsc::error::TrySendError::Closed(_)) => false,
@@ -894,7 +1070,11 @@ async fn lifecycle_watcher(sh: Arc<Shared>) {
     while !sh.closed.load(Ordering::SeqCst) {
         let opened_before_run = !sh.st.lock().unwrap().run_seen;
         let since = sh.st.lock().unwrap().lifecycle_cursor;
-        let s = open_event_stream(&sh, &SubscribeParams::channels(&["lifecycle", "input"]), since);
+        let s = open_event_stream(
+            &sh,
+            &SubscribeParams::channels(&["lifecycle", "input"]),
+            since,
+        );
         futures_util::pin_mut!(s);
         let mut failed: Option<Error> = None;
         while let Some(item) = s.next().await {
@@ -919,7 +1099,12 @@ async fn lifecycle_watcher(sh: Arc<Shared>) {
         }
         match failed {
             None => {
-                set_run_done(&sh, Terminal::Errored(frame_err.unwrap_or_else(|| Error::Runtime("lifecycle stream ended before terminal event".into()))));
+                set_run_done(
+                    &sh,
+                    Terminal::Errored(frame_err.unwrap_or_else(|| {
+                        Error::Runtime("lifecycle stream ended before terminal event".into())
+                    })),
+                );
                 return;
             }
             Some(err) if non_retryable(&err) => {
@@ -933,7 +1118,12 @@ async fn lifecycle_watcher(sh: Arc<Shared>) {
             Some(err) => {
                 attempts += 1;
                 if attempts > 5 {
-                    set_run_done(&sh, Terminal::Errored(frame_err.unwrap_or_else(|| Error::Runtime(format!("Lifecycle transport failed: {err}")))));
+                    set_run_done(
+                        &sh,
+                        Terminal::Errored(frame_err.unwrap_or_else(|| {
+                            Error::Runtime(format!("Lifecycle transport failed: {err}"))
+                        })),
+                    );
                     return;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -946,8 +1136,20 @@ async fn lifecycle_watcher(sh: Arc<Shared>) {
 async fn apply_lifecycle(sh: &Arc<Shared>, e: &Value) {
     match e.get("method").and_then(Value::as_str) {
         Some("input.requested") => {
-            let Some(id) = e.pointer("/params/data/interrupt_id").and_then(Value::as_str) else { return };
-            let p = InterruptPayload { interrupt_id: id.to_string(), value: e.pointer("/params/data/value").cloned().unwrap_or(Value::Null), namespace: event_ns(e) };
+            let Some(id) = e
+                .pointer("/params/data/interrupt_id")
+                .and_then(Value::as_str)
+            else {
+                return;
+            };
+            let p = InterruptPayload {
+                interrupt_id: id.to_string(),
+                value: e
+                    .pointer("/params/data/value")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+                namespace: event_ns(e),
+            };
             let was = {
                 let _g = sh.interrupts_lock.lock().await;
                 let mut st = sh.st.lock().unwrap();
@@ -961,7 +1163,10 @@ async fn apply_lifecycle(sh: &Arc<Shared>, e: &Value) {
             }
         }
         Some("lifecycle") => {
-            let phase = e.pointer("/params/data/event").and_then(Value::as_str).unwrap_or("");
+            let phase = e
+                .pointer("/params/data/event")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             if phase == "started" || phase == "running" {
                 sh.st.lock().unwrap().run_seen = true;
             } else if is_root_terminal(e) {
@@ -972,8 +1177,14 @@ async fn apply_lifecycle(sh: &Arc<Shared>, e: &Value) {
                     st.interrupts.clear();
                 }
                 if phase == "failed" {
-                    let msg = e.pointer("/params/data/error").filter(|v| crate::util::truthy(v)).map(|v| v.as_str().map_or_else(|| v.to_string(), String::from));
-                    let err = Error::Runtime(msg.map_or_else(|| "Run errored".to_string(), |m| format!("Run errored: {m}")));
+                    let msg = e
+                        .pointer("/params/data/error")
+                        .filter(|v| crate::util::truthy(v))
+                        .map(|v| v.as_str().map_or_else(|| v.to_string(), String::from));
+                    let err = Error::Runtime(msg.map_or_else(
+                        || "Run errored".to_string(),
+                        |m| format!("Run errored: {m}"),
+                    ));
                     if sh.terminal().is_none() {
                         sh.fail_active(&err);
                     }
@@ -998,20 +1209,41 @@ mod tests {
     #[test]
     fn matching() {
         let e = json!({"method": "values", "params": {"namespace": ["sub:1", "x:2"], "data": {}}});
-        assert!(matches_subscription(&e, &SubscribeParams::channels(&["values"])));
-        let p = SubscribeParams { channels: vec!["values".into()], namespaces: Some(vec![ns(&["sub"])]), depth: Some(1) };
+        assert!(matches_subscription(
+            &e,
+            &SubscribeParams::channels(&["values"])
+        ));
+        let p = SubscribeParams {
+            channels: vec!["values".into()],
+            namespaces: Some(vec![ns(&["sub"])]),
+            depth: Some(1),
+        };
         assert!(matches_subscription(&e, &p));
-        let p0 = SubscribeParams { depth: Some(0), ..p.clone() };
+        let p0 = SubscribeParams {
+            depth: Some(0),
+            ..p.clone()
+        };
         assert!(!matches_subscription(&e, &p0));
         let c = json!({"method": "custom", "params": {"namespace": [], "data": {"name": "n"}}});
         assert_eq!(infer_channel(&c).as_deref(), Some("custom:n"));
-        assert!(matches_subscription(&c, &SubscribeParams::channels(&["custom"])));
+        assert!(matches_subscription(
+            &c,
+            &SubscribeParams::channels(&["custom"])
+        ));
     }
 
     #[test]
     fn union_and_cover() {
-        let a = SubscribeParams { channels: vec!["values".into()], namespaces: Some(vec![ns(&["a"])]), depth: Some(0) };
-        let b = SubscribeParams { channels: vec!["updates".into()], namespaces: Some(vec![ns(&["b"])]), depth: Some(2) };
+        let a = SubscribeParams {
+            channels: vec!["values".into()],
+            namespaces: Some(vec![ns(&["a"])]),
+            depth: Some(0),
+        };
+        let b = SubscribeParams {
+            channels: vec!["updates".into()],
+            namespaces: Some(vec![ns(&["b"])]),
+            depth: Some(2),
+        };
         let u = compute_union_filter(&[a.clone(), b.clone()]);
         assert_eq!(u.channels, vec!["updates", "values"]);
         assert_eq!(u.depth, Some(2));
@@ -1022,8 +1254,17 @@ mod tests {
     }
 
     fn test_stream(timeout: Option<Duration>) -> ThreadStream {
-        let http = crate::build_http(Some("http://127.0.0.1:1"), crate::ApiKey::None, None, None).unwrap();
-        ThreadStream::open(http, None, "agent", ThreadStreamOptions { run_start_timeout: timeout, ..Default::default() })
+        let http =
+            crate::build_http(Some("http://127.0.0.1:1"), crate::ApiKey::None, None, None).unwrap();
+        ThreadStream::open(
+            http,
+            None,
+            "agent",
+            ThreadStreamOptions {
+                run_start_timeout: timeout,
+                ..Default::default()
+            },
+        )
     }
 
     #[tokio::test]
@@ -1043,7 +1284,12 @@ mod tests {
         for i in 0..SUBSCRIPTION_CAPACITY {
             assert_eq!(slow.next().await.unwrap().unwrap()["params"]["data"], i);
         }
-        assert!(matches!(slow.next().await, Some(Err(SubscriptionError::Overflow { capacity: SUBSCRIPTION_CAPACITY }))));
+        assert!(matches!(
+            slow.next().await,
+            Some(Err(SubscriptionError::Overflow {
+                capacity: SUBSCRIPTION_CAPACITY
+            }))
+        ));
         assert!(slow.next().await.is_none());
         signal_paused(&thread.sh);
         assert!(fast.next().await.is_none());
@@ -1057,8 +1303,11 @@ mod tests {
         *thread.sh.run_start_gate.lock().unwrap() = Some((1, rx));
         let mut stream = thread.try_subscribe(SubscribeParams::channels(&["values"]));
         assert!(futures_util::poll!(stream.next()).is_pending());
-        tx.send(Some(Err(Error::Runtime("start rejected".into())))).unwrap();
-        assert!(matches!(stream.next().await, Some(Err(SubscriptionError::RunStart(Error::Runtime(message)))) if message == "start rejected"));
+        tx.send(Some(Err(Error::Runtime("start rejected".into()))))
+            .unwrap();
+        assert!(
+            matches!(stream.next().await, Some(Err(SubscriptionError::RunStart(Error::Runtime(message)))) if message == "start rejected")
+        );
         assert!(stream.next().await.is_none());
         assert!(thread.sh.st.lock().unwrap().subs.is_empty());
 
@@ -1067,7 +1316,9 @@ mod tests {
         let mut stream = thread.try_subscribe(SubscribeParams::channels(&["values"]));
         assert!(futures_util::poll!(stream.next()).is_pending());
         drop(tx);
-        assert!(matches!(stream.next().await, Some(Err(SubscriptionError::RunStart(Error::Runtime(message)))) if message.contains("cancelled")));
+        assert!(
+            matches!(stream.next().await, Some(Err(SubscriptionError::RunStart(Error::Runtime(message)))) if message.contains("cancelled"))
+        );
         assert!(stream.next().await.is_none());
         thread.close().await;
     }
@@ -1079,7 +1330,13 @@ mod tests {
         *thread.sh.run_start_gate.lock().unwrap() = Some((1, rx));
         let params = SubscribeParams::channels(&["values"]);
         let mut stream = thread.try_subscribe(params.clone());
-        assert!(matches!(stream.next().await, Some(Err(SubscriptionError::RunStart(Error::Transport { kind: crate::TransportKind::Timeout, .. })))));
+        assert!(matches!(
+            stream.next().await,
+            Some(Err(SubscriptionError::RunStart(Error::Transport {
+                kind: crate::TransportKind::Timeout,
+                ..
+            })))
+        ));
         assert!(stream.next().await.is_none());
         assert!(thread.subscribe(params).next().await.is_none());
         assert!(thread.sh.st.lock().unwrap().subs.is_empty());
@@ -1109,8 +1366,15 @@ mod tests {
         assert!(futures_util::poll!(stream.next()).is_pending());
         drop(dropped);
         assert_eq!(thread.sh.st.lock().unwrap().subs.len(), 1);
-        end_subscriptions(&thread.sh, Some(SubscriptionError::Transport(Error::Runtime("disconnected".into()))));
-        assert!(matches!(stream.next().await, Some(Err(SubscriptionError::Transport(Error::Runtime(message)))) if message == "disconnected"));
+        end_subscriptions(
+            &thread.sh,
+            Some(SubscriptionError::Transport(Error::Runtime(
+                "disconnected".into(),
+            ))),
+        );
+        assert!(
+            matches!(stream.next().await, Some(Err(SubscriptionError::Transport(Error::Runtime(message)))) if message == "disconnected")
+        );
         assert!(stream.next().await.is_none());
         thread.close().await;
     }
