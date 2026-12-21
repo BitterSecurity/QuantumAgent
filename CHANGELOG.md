@@ -2,8 +2,7 @@
 
 ## Unreleased
 
-- Add an opt-in offline SDK dependency inventory with JSON and Markdown output.
-- Compare offline SDK feature matrices against earlier JSON results, reporting lost passing coverage and feature changes.
+- Report subscription errors through the fallible SDK API. Check offline consumer compatibility across feature sets, compare dependency inventories and export CycloneDX SBOMs and Rustdoc in [PR #41](https://github.com/BitterSecurity/quantum-agent/pull/41).
 
 - Add a gateway connection to `quantum-agent-llm` (feature `gateway`): every model call goes through one LLM gateway, a LiteLLM proxy first, chosen by `QUANTUM_AGENT_GATEWAY_*` variables. A model's wire (Chat Completions, Responses or Anthropic Messages) comes from the gateway's `/model/info`, then the model name, then the wires the gateway serves, and the existing `ChatOpenAi` and `ChatAnthropic` are built for it. `init_chat_model` uses the gateway when one is configured, with keyword arguments. Errors, streams, prices, the serving deployment, sessions and reasoning round trips follow the LiteLLM v1.113.0 behavior documented in `crates/quantum-agent-llm/GATEWAY.md`. The harness reads the vendor behind a gateway alias and the gateway's context limit, and no longer retries a gateway's budget refusal.
 - Move `quantum-agent-harness` into this workspace with its history, as `crates/quantum-agent-harness`, `examples/harness`, `examples/fs-agent`, `templates/`, and `docs/harness/`. The graph examples moved to `examples/graph`. The harness keeps version 0.0.3 and depends on the workspace crates by path. `quantum-agent new` now fetches the agent templates from this repository, and `--harness-rev` is now `--templates-rev`.
