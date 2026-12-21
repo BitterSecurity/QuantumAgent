@@ -5,5 +5,4 @@
 - The v3 WebSocket handshake includes the client's default headers, including the user agent, `x-api-key`, and custom headers.
 - List responses must be JSON arrays. A different JSON shape returns `Error::Decode`.
 - `runs.wait(raise_error = true)` returns `Error::Run` when the run fails.
-- A subscription ends without events if `run.start` fails or exceeds `run_start_timeout`. `EventStream` items contain events, not results.
-- Subscription queues are unbounded.
+- Shared subscriptions buffer at most 256 events each. A slow subscription is terminated on overflow without blocking other readers; buffered events remain available. Use `ThreadStream::try_subscribe` to observe `SubscriptionError::Overflow`, run-start failure or timeout, and terminal transport errors. The legacy `subscribe` and derived streams contain events rather than results and end on error.

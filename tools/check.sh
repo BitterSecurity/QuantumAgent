@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 
 usage() {
   echo "usage: tools/check.sh [--services] [--only step,step]"
-  echo "steps: fmt build test clippy doc features layers naming templates examples deny release audit"
+  echo "steps: fmt build test clippy doc features sdk-matrix sdk-contracts sdk-inventory sdk-reference layers naming templates examples deny release audit"
   echo "--services starts disposable Postgres and Redis containers; otherwise set LG_PG_URI, LG_STORE_PG_URI, LG_PG_SHALLOW_URI, LG_REDIS_URI"
 }
 
@@ -21,8 +21,6 @@ while [ $# -gt 0 ]; do
 done
 want() { [ -z "$ONLY" ] || [[ "$ONLY" == *",$1,"* ]]; }
 step() { echo "== $1"; }
-
-members=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name' | sort)
 
 if [ "$SERVICES" = 1 ] && want test; then
   run_id="qa-check-$(date +%s)-$$"
@@ -88,8 +86,45 @@ if want features; then
   cargo hack check --workspace --each-feature --locked
 fi
 
+if want sdk-matrix; then
+  step sdk-matrix
+  python3 tools/sdk-matrix.py
+fi
+
+# Execute the offline consumer fixtures, not just cargo check. Validate the
+# matrix before forwarding the allow-listed feature arguments to Cargo.
+if [ -n "$ONLY" ] && want sdk-contracts; then
+  step sdk-contracts
+  python3 tools/sdk-matrix.py --list >/dev/null
+  python3 - <<'PY'
+import json
+import subprocess
+from pathlib import Path
+
+for case in json.loads(Path("tools/sdk-matrix.json").read_text())["cases"]:
+    print("== " + case["id"], flush=True)
+    subprocess.run(["cargo", "test", "--offline", "--locked", "-p", "quantum-agent-sdk",
+                    "--test", "sdk_contract", *case["args"]], check=True)
+PY
+fi
+
+if [ -n "$ONLY" ] && want sdk-reference; then
+  step sdk-reference
+  RUSTDOCFLAGS="-D warnings" cargo doc --locked --offline --no-deps --all-features -p quantum-agent-sdk
+  target=$(cargo metadata --locked --offline --no-deps --format-version 1 | jq -er .target_directory)
+  test -s "$target/doc/quantum_agent_sdk/index.html"
+  echo "SDK API reference: $target/doc/quantum_agent_sdk/index.html"
+fi
+
+# Inventory is deliberately opt-in: full Cargo metadata can be expensive.
+if [ -n "$ONLY" ] && want sdk-inventory; then
+  step sdk-inventory
+  python3 tools/sdk-inventory.py
+fi
+
 if want layers; then
   step layers
+  members=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name' | sort)
   bad=0
   python3 tools/layers.py || bad=1
   while read -r head forbidden; do
@@ -109,6 +144,8 @@ if want layers; then
   py=$(find . \( -path ./examples/fs-agent/python -o -path ./examples/fs-agent/tasks \
     -o -path ./tools/public-audit.py -o -path ./tools/release_policy.py -o -path ./tools/test_release_policy.py \
     -o -path ./tools/layers.py -o -path ./tools/budgets.py \
+    -o -path ./tools/sdk-matrix.py -o -path ./tools/test_sdk_matrix.py \
+    -o -path ./tools/sdk-inventory.py -o -path ./tools/test_sdk_inventory.py \
     -o -path ./benchmarks/archived-comparison/render.py -o -path ./benchmarks/paired/compare.py \
     -o -path ./benchmarks/paired/langgraph_counter.py -o -path ./benchmarks/paired/requirements.txt \
     -o -path ./benchmarks/server-load \

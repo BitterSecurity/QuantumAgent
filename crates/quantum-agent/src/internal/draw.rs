@@ -784,7 +784,7 @@ impl Default for MermaidLocalOpts {
             device_scale_factor: 3,
             output_file_path: None,
             chromium: None,
-            mermaid_js_url: "https://cdn.jsdelivr.net/npm/mermaid/dist/mermaid.min.js".into(),
+            mermaid_js_url: "https://cdn.jsdelivr.net/npm/mermaid@13.0.0/dist/mermaid.min.js".into(),
         }
     }
 }
@@ -825,25 +825,42 @@ pub fn render_mermaid_png_local(mermaid: &str, o: &MermaidLocalOpts) -> Result<V
         fail("ImportError", "Install Chromium (or set QUANTUM_AGENT_CHROMIUM) to use the local rendering method.")
     })?;
     let dir = std::env::temp_dir().join(format!("lg-mermaid-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&dir).map_err(|e| fail("OSError", e.to_string()))?;
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&dir).map_err(|e| fail("OSError", e.to_string()))?;
+    struct Profile<'a>(&'a std::path::Path);
+    impl Drop for Profile<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0);
+        }
+    }
+    let _profile = Profile(&dir);
     let run = |args: &[String]| -> Result<std::process::Output, Fail> {
         std::process::Command::new(&chrome)
             .args(["--headless", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--virtual-time-budget=15000"])
+            .arg(format!("--user-data-dir={}", dir.join("chrome-profile").display()))
             .args(args)
             .output()
             .map_err(|e| fail("OSError", format!("{}: {e}", chrome.display())))
     };
-    let syntax = serde_json::to_string(mermaid).unwrap_or_default();
-    let bg = serde_json::to_string(&o.background_color.clone().unwrap_or_default()).unwrap_or_default();
+    let js_string = |s: &str| serde_json::to_string(s).unwrap().replace('<', "\\u003c");
+    let syntax = js_string(mermaid);
+    let bg = js_string(o.background_color.as_deref().unwrap_or_default());
     // the page upstream builds: mermaid renders the SVG into the body, the body gets the
     // background; the title reports the SVG's size for the viewport
     let page = format!(
-        "<!doctype html><html><head><title>pending</title><script src={url}></script></head><body><script>\n\
-         mermaid.initialize({{startOnLoad:true}});\n\
-         mermaid.mermaidAPI.render('mermaid', {syntax}).then(r => {{\n\
-           document.body.innerHTML = r.svg; document.body.style.background = {bg};\n\
-           const b = document.querySelector('svg').getBoundingClientRect();\n\
-           document.title = b.width + 'x' + b.height; }});\n\
+        "<!doctype html><html><head><title>pending</title>\
+         <script>window.addEventListener('error', e => {{ document.title = 'error: ' + (e.message || 'failed to load Mermaid script'); }}, true);</script>\
+         <script src={url}></script></head><body><script>\n\
+         if (typeof mermaid !== 'undefined') {{\n\
+           mermaid.initialize({{startOnLoad:false}});\n\
+           mermaid.render('mermaid', {syntax}).then(r => {{\n\
+             document.body.innerHTML = r.svg; document.body.style.background = {bg};\n\
+             const b = document.querySelector('svg').getBoundingClientRect();\n\
+             document.title = b.width + 'x' + b.height;\n\
+           }}).catch(e => {{ document.title = 'error: ' + e.message; }});\n\
+         }}\n\
          </script></body></html>",
         url = serde_json::to_string(&o.mermaid_js_url).unwrap_or_default(),
     );
@@ -851,21 +868,32 @@ pub fn render_mermaid_png_local(mermaid: &str, o: &MermaidLocalOpts) -> Result<V
     std::fs::write(&html, page).map_err(|e| fail("OSError", e.to_string()))?;
     let url = format!("file://{}", html.display());
     let dom = run(&["--dump-dom".into(), url.clone()])?;
+    if !dom.status.success() {
+        return Err(fail("ValueError", format!("Chromium failed to render Mermaid: {}", String::from_utf8_lossy(&dom.stderr))));
+    }
     let dom = String::from_utf8_lossy(&dom.stdout);
     let size = dom.split("<title>").nth(1).and_then(|t| t.split("</title>").next()).unwrap_or_default().to_string();
     let (w, h) = size
         .split_once('x')
         .and_then(|(w, h)| Some((w.parse::<f64>().ok()?, h.parse::<f64>().ok()?)))
         .ok_or_else(|| fail("ValueError", format!("Mermaid did not render the graph (page title {size:?})")))?;
+    // Screenshot the completed DOM rather than loading the remote script a second time.
+    let body = dom.split_once("<body").and_then(|(_, body)| body.split_once("</body>").map(|(body, _)| body))
+        .ok_or_else(|| fail("ValueError", "Mermaid rendered a page without a body"))?;
+    let rendered_html = dir.join("rendered.html");
+    std::fs::write(&rendered_html, format!("<!doctype html><html><head></head><body{body}</body></html>"))
+        .map_err(|e| fail("OSError", e.to_string()))?;
     let png = dir.join("graph.png");
     let out = run(&[
         format!("--screenshot={}", png.display()),
         format!("--window-size={},{}", w as u32 + o.padding, h as u32 + o.padding),
         format!("--force-device-scale-factor={}", o.device_scale_factor),
-        url,
+        format!("file://{}", rendered_html.display()),
     ])?;
+    if !out.status.success() {
+        return Err(fail("ValueError", format!("Chromium failed to screenshot Mermaid: {}", String::from_utf8_lossy(&out.stderr))));
+    }
     let bytes = std::fs::read(&png).map_err(|e| fail("OSError", format!("{e}: {}", String::from_utf8_lossy(&out.stderr))))?;
-    let _ = std::fs::remove_dir_all(&dir);
     if let Some(p) = &o.output_file_path {
         std::fs::write(p, &bytes).map_err(|e| fail("OSError", e.to_string()))?;
     }

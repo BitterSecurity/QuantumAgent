@@ -1,0 +1,78 @@
+name: SDK checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sdk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: current
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: current
+          persist-credentials: false
+      - name: Check out the exact comparison baseline
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000')
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: base
+          ref: ${{ github.event.pull_request.base.sha || github.event.before }}
+          persist-credentials: false
+      - name: Fetch locked dependencies
+        run: cargo fetch --locked
+      - name: Check SDK tools, consumers and public API reference
+        run: |
+          python3 -m unittest tools/test_sdk_inventory.py tools/test_sdk_matrix.py
+          bash tools/check.sh --only sdk-contracts,sdk-reference
+      - name: Enforce SDK compatibility against the baseline
+        run: |
+          if [[ -f ../base/Cargo.toml ]]; then
+            if [[ ! -e ../base/tools/sdk-matrix.json && ! -e ../base/crates/quantum-agent-sdk/tests/sdk_contract.rs ]]; then
+              echo 'Baseline predates the SDK matrix and consumer. Enforcing version and feature policy only.' >> "$GITHUB_STEP_SUMMARY"
+              python3 tools/sdk-matrix.py --list --policy-base ../base
+            else
+              python3 tools/sdk-matrix.py --list --policy-base ../base --historical-check
+            fi
+          else
+            python3 tools/sdk-matrix.py --list
+            echo 'No comparison baseline is available for this event.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Review dependencies against the base commit
+        run: |
+          mkdir -p "$RUNNER_TEMP/inventory"
+          args=()
+          if [[ -f ../base/tools/sdk-inventory.py ]]; then
+            (cd ../base && cargo fetch --locked && python3 tools/sdk-inventory.py --json "$RUNNER_TEMP/base.json" >/dev/null)
+            args=(--baseline "$RUNNER_TEMP/base.json")
+          else
+            echo 'No base inventory tool; producing an initial snapshot.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          rc=0
+          python3 tools/sdk-inventory.py "${args[@]}" --json "$RUNNER_TEMP/inventory/sdk.json" \
+            --cyclonedx "$RUNNER_TEMP/inventory/sdk.cdx.json" > "$RUNNER_TEMP/inventory/report.md" || rc=$?
+          if [[ $rc == 1 && ${#args[@]} != 0 && -s "$RUNNER_TEMP/inventory/sdk.json" ]]; then
+            echo '::warning::SDK dependencies changed. Review the inventory artifact.'
+            jq -r '.comparison.counts | to_entries[] | "- \(.key): \(.value)"' "$RUNNER_TEMP/inventory/sdk.json" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ $rc != 0 ]]; then
+            exit "$rc"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: inventory
+          path: ${{ runner.temp }}/inventory
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sdk-reference
+          path: current/target/doc
+          if-no-files-found: error

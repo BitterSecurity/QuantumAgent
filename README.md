@@ -261,8 +261,43 @@ These results compare Python LangGraph with an earlier Rust runtime from which Q
 | [`docs/harness/`](docs/harness/UPSTREAM.md) | Deep Agents mapping and naming rules of the harness crate |
 | [`docs/RELEASING.md`](docs/RELEASING.md) | Crate release procedure and publish order |
 
-The SDK crate is an HTTP client for Quantum Agent servers. The API crate hosts
-compatible HTTP endpoints; applications can register their own graphs and tools.
+The SDK crate is an HTTP client for Quantum Agent servers. Its [crate
+documentation](crates/quantum-agent-sdk/src/lib.rs) includes compile-checked
+configuration, error handling, lifecycle, and subscription examples. The default
+features enable `rustls` (HTTPS and secure WebSockets) and `blocking` (the
+synchronous client); plain HTTP and async APIs are available without default
+features. See the [SDK limits](crates/quantum-agent-sdk/DEVIATIONS.md) for
+behavioral details.
+
+After `cargo fetch --locked`, run `bash tools/check.sh --only sdk-reference`
+with `jq` installed. Open `target/doc/quantum_agent_sdk/index.html` in a browser
+(or use the path printed for a custom target directory). The **SDK checks**
+workflow builds the all-features Rustdoc reference with warnings as errors.
+Download its `sdk-reference` artifact and extract the entire directory to keep
+navigation, search, and styles working. Its `inventory` artifact contains a
+default-feature dependency report and CycloneDX SBOM. Baseline differences are
+reported for review; failed consumer tests block CI.
+
+Run `python3 tools/sdk-matrix.py` to compile the library and external-consumer
+contract offline across the default build and every explicit feature subset.
+The external-consumer contract includes offline examples for older response and
+request shapes, typed errors, and SSE decoding. The matrix compiles these tests;
+it does not run them. Run `cargo test --locked --offline -p quantum-agent-sdk
+--test sdk_contract` to execute them with default features. These examples cannot
+establish compatibility with every historical client or live server, and future
+enum values are preserved by response views but rejected by direct enum decoding.
+A matrix `pass` means compilation succeeded, not that runtime behavior or server
+interoperability was tested. `--only <case>` leaves other cases `untested`, and
+`--list` executes no cases; neither establishes a complete passing matrix.
+A failure or feature-definition drift exits nonzero. Use `--baseline <previous.json>`
+to report lost passing coverage and feature changes; previously passing cases
+that are now untested also make the comparison exit nonzero. The checks require
+cached locked dependencies and the configured Rust toolchain. See
+[Contributing](CONTRIBUTING.md#sdk-feature-compatibility) for JSON output and
+the full procedure. SDK doctests are separate from this matrix.
+
+The API crate hosts compatible HTTP endpoints; applications can register their
+own graphs and tools.
 
 ## Licenses
 
