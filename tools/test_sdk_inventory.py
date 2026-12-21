@@ -13,7 +13,7 @@ spec.loader.exec_module(inv)
 
 
 def fixture():
-    registry = "registry+https://user:secret@example.test/index"
+    registry = "registry+https://example.test/secret-index"
     def package(ident, name, source=None, license="MIT"):
         return {"id": ident, "name": name, "version": "1.0.0", "source": source, "license": license}
     def edge(target, kind=None, condition=None, name=None):
