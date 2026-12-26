@@ -161,7 +161,15 @@ pub fn normalize_name(name: &str) -> String {
 /// Assistants visible to the caller, newest first (`assistants.search`).
 async fn visible_assistants(app: &App, who: &ReqAuth, offset: usize, limit: usize) -> Result<Vec<Assistant>, (i64, String)> {
     let (auth, _) = app.authorize(who, "assistants", "search", json!({"limit": limit, "offset": offset})).await.map_err(|e| (-32602, e.detail))?;
-    let q = crate::meta::AssistantQuery { auth, sort_by: "created_at".into(), desc: true, limit, offset, ..Default::default() };
+    let q = crate::meta::AssistantQuery {
+        auth,
+        hidden_assistant_ids: app.hidden_default_assistant_ids(),
+        sort_by: "created_at".into(),
+        desc: true,
+        limit,
+        offset,
+        ..Default::default()
+    };
     Ok(app.meta.assistant_search(&q).await.map_err(|e| (-32603, e.to_string()))?.0)
 }
 
@@ -211,8 +219,12 @@ async fn list_tools(app: &App, who: &ReqAuth, cursor: Option<&str>) -> Result<Va
         if !seen.insert(name.clone()) {
             continue;
         }
-        let Some(g) = app.graphs.get(&a.graph_id) else { continue };
-        let mut schema = crate::api::assistants::input_schema(&g.graph, &a.graph_id);
+        // A leftover custom assistant can outlive a restart while its graph stays dormant
+        // and uncompiled. List it without compiling. Runs still require graphs.get.
+        let mut schema = match app.graphs.compiled(&a.graph_id) {
+            Some(g) => crate::api::assistants::input_schema(&g.graph, &a.graph_id),
+            None => json!({"type": "object"}),
+        };
         simplify(&mut schema);
         if let Value::Object(m) = &mut schema {
             m.entry("type").or_insert(json!("object"));

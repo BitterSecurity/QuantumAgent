@@ -161,6 +161,18 @@ async fn referenced_records_visible(
     metadata: &Map<String, Value>,
 ) -> ApiResult<()> {
     let in_memory = !app.meta.is_postgres_runtime();
+    // Postgres cron create skips the assistant read; a hidden default UUID must still 404
+    // before insert, because the stored row's foreign key would otherwise succeed.
+    if app
+        .hidden_default_assistant_ids()
+        .iter()
+        .any(|id| id == assistant_id)
+    {
+        return Err(ApiError::not_found(format!(
+            "Assistant '{}' not found",
+            if in_memory { assistant_id } else { aid_raw }
+        )));
+    }
     let system = app
         .graphs
         .ids()

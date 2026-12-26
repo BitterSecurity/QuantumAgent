@@ -2,7 +2,9 @@
 //! `langgraph_sdk`) on top of QuantumAgent.
 //!
 //! - Graphs are served from a [`GraphRegistry`] (compiled graphs, or factories that recompile
-//!   with run-level options); each graph gets a default assistant.
+//!   with run-level options); each active graph gets a default assistant. Known optional graphs
+//!   can stay dormant until [`state::AppState::set_graph_active`]. [`GraphRegistry::ids`] lists
+//!   graphs that can run now; [`GraphRegistry::known_ids`] lists every declared id.
 //! - Records (assistants, threads, runs, crons) live behind [`MetaStore`] (in memory, or
 //!   Postgres with feature `postgres`); checkpoints in a [`quantum_agent::checkpoint::base::Saver`]; long-term memory
 //!   in a [`quantum_agent::store::base::Store`].

@@ -60,6 +60,8 @@ impl ThreadQuery {
 pub struct AssistantQuery {
     pub metadata: Option<Value>,
     pub graph_id: Option<String>,
+    /// System default assistant ids of inactive known graphs. Applied before pagination.
+    pub hidden_assistant_ids: Vec<String>,
     /// Case-insensitive substring of the name.
     pub name: Option<String>,
     pub auth: Option<Map<String, Value>>,
@@ -73,6 +75,8 @@ impl AssistantQuery {
     pub fn matches(&self, a: &Assistant) -> bool {
         self.metadata.as_ref().is_none_or(|m| contains(&Value::Object(a.metadata.clone()), m))
             && self.graph_id.as_deref().is_none_or(|g| a.graph_id == g)
+            && !(self.hidden_assistant_ids.contains(&a.assistant_id)
+                && a.metadata.get("created_by").and_then(Value::as_str) == Some("system"))
             && self.name.as_deref().is_none_or(|n| a.name.to_lowercase().contains(&n.to_lowercase()))
             && crate::auth::passes(&a.metadata, self.auth.as_ref())
     }
