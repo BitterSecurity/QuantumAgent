@@ -19,7 +19,7 @@ dependencies as `quantum_agent_harness::quantum_agent` and
 
 ```toml
 [dependencies]
-quantum-agent-harness = "0.0.3"
+quantum-agent-harness = "0.0.4"
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```

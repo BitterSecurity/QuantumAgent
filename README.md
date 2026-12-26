@@ -10,17 +10,17 @@ Use the crates.io packages with Rust 1.100 or later.
 
 ## Install
 
-Add only the crates your project needs. The packages below use the same release version, except `quantum-agent-harness`.
+Add only the crates your project needs. The packages below use the same release version.
 
 ```toml
 [dependencies]
-quantum-agent = "=0.0.1"
+quantum-agent = "=0.0.4"
 # Messages, tools, chat models, ToolNode, and tools_condition.
-quantum-agent-llm = "=0.0.1"
+quantum-agent-llm = "=0.0.4"
 # Add this crate for SqliteSaver. For PostgreSQL, use quantum-agent-checkpoint-postgres.
-quantum-agent-checkpoint-sqlite = "=0.0.1"
-# Add this crate for create_quantum_agent and the harness middleware (published at 0.0.3).
-# quantum-agent-harness = "0.0.3"
+quantum-agent-checkpoint-sqlite = "=0.0.4"
+# Add this crate for create_quantum_agent and the harness middleware.
+# quantum-agent-harness = "0.0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
@@ -29,8 +29,8 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 - Rust 1.100 or newer is required.
 - This repository's `.cargo/config.toml` sets `LIBSQLITE3_FLAGS=-DHAVE_FDATASYNC=1`. Cargo does not apply that setting to downstream projects. Add the same `[env]` setting to your project's `.cargo/config.toml` if you need the same SQLite build.
 
-The HTTP server is available as `quantum-agent-api = "=0.0.1"`. Install the
-project CLI with `cargo install quantum-agent-cli --version 0.0.1`. The
+The HTTP server is available as `quantum-agent-api = "=0.0.4"`. Install the
+project CLI with `cargo install quantum-agent-cli --version 0.0.4`. The
 [CLI guide](docs/CLI.md) covers its commands and configuration.
 
 ## Run your first graph
@@ -113,7 +113,7 @@ The code above is [examples/graph/src/bin/quickstart.rs](examples/graph/src/bin/
 
 For a real model, enable `features = ["openai"]` on `quantum-agent-llm`. Wrap `openai::ChatOpenAi::new(OpenAiConfig::new(base_url, model))?` in an `Arc` and pass it as the model. `init_model::init_chat_model("openai:<model-name>", None)` reads `OPENAI_API_KEY` and `OPENAI_BASE_URL` from the environment.
 
-The [`quantum-agent-harness`](crates/quantum-agent-harness/) crate provides `create_quantum_agent` for ready-made agents. Its published version is 0.0.3 while the other crates are at 0.0.1; the next release puts every crate on one version.
+The [`quantum-agent-harness`](crates/quantum-agent-harness/) crate provides `create_quantum_agent` for ready-made agents. Its published version is 0.0.4, the same as the other workspace crates.
 
 ## Persist graph state
 

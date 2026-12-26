@@ -2,14 +2,14 @@
 
 Quantum Agent uses one version for its published workspace crates. GitHub tags use `v<version>`. The first crates.io version is `0.0.1`. A published crate version cannot be replaced.
 
-`quantum-agent-harness` moved into this workspace at its published version `0.0.3` and keeps an explicit `version` in its manifest until a release PR moves every crate to one workspace version. Until then, its dependencies on the other crates stay at the workspace version, and a release of the harness alone uses the harness version as `<VERSION>`.
+`quantum-agent-harness` uses the workspace version. Its earlier crates.io versions `0.0.1` through `0.0.3` stay published and cannot be replaced.
 
 Start a release only after the maintainer chooses a version and authorizes publication. Merging into `main` or pushing a tag does not upload crates to crates.io.
 
 ## Prepare a release
 
 1. Fetch the latest `main` and create a temporary `release/v<VERSION>` branch for the chosen version. Review `CHANGELOG.md`, `NOTICE`, `PROVENANCE.md`, and the license files. Check that each package includes the files its license requires. The `quantum-agent-api` crate includes Apache-2.0 and Elastic-2.0 material.
-2. Set the new version in `[workspace.package]` in `Cargo.toml`. Update every exact `quantum-agent` and `quantum-agent-*` dependency version in `[workspace.dependencies]` to the same version. `tools/release_policy.py` rejects a path dependency there that does not require the workspace version. Run `cargo update --workspace` and commit `Cargo.lock`.
+2. Set the new version in `[workspace.package]` in `Cargo.toml`. Update every exact `quantum-agent` and `quantum-agent-*` dependency version in `[workspace.dependencies]` to the same version. `tools/release_policy.py` rejects a path dependency there that does not require the workspace version. Run `cargo update --workspace` and commit `Cargo.lock`. Also run `cargo update --workspace --manifest-path benchmarks/server-load/Cargo.toml` and commit `benchmarks/server-load/Cargo.lock`, because that separate workspace records the path crate versions.
 3. Run the local release gates. `--services` starts disposable PostgreSQL and Redis containers for tests. This command requires Docker, `jq`, `cargo-hack`, and `cargo-deny`.
 
    ```sh
@@ -35,7 +35,7 @@ The order follows the layers in `tools/layers.toml`: a crate is published after 
 
 For each name, run `cargo publish --dry-run -p <crate> --locked`, then `cargo publish -p <crate> --locked` with a crates.io credential that has publish permission. Do not put a registry token in the repository or a PR. Crate uploads are permanent. If one upload fails, resolve the failure before continuing; do not move the tag to a different commit.
 
-Before publishing `quantum-agent-harness`, inspect the normalized `Cargo.toml` in its `.crate` (`cargo package --list -p quantum-agent-harness`): it must use registry dependencies. CI runs `cargo package --locked -p quantum-agent-llm -p quantum-agent-harness`. Packaging the two together makes the harness resolve against the llm crate in this checkout, so an llm feature that is not on crates.io yet (such as `gateway`) does not fail the check; the harness's other dependencies come from the registry. That passes while those dependency versions are on crates.io. In a release that raises the workspace version, the step fails until the dependencies are published; run it after those uploads and remove it from CI in that release PR.
+Before publishing `quantum-agent-harness`, inspect the normalized `Cargo.toml` in its `.crate` (`cargo package --list -p quantum-agent-harness`): it must use registry dependencies. A release that raises the workspace version cannot package the harness against crates.io until the matching dependency versions are published. After those uploads, run `cargo package --locked -p quantum-agent-harness` before the harness upload.
 
 ### Publish from GitHub Actions
 
