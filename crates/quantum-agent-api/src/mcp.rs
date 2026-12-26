@@ -219,8 +219,12 @@ async fn list_tools(app: &App, who: &ReqAuth, cursor: Option<&str>) -> Result<Va
         if !seen.insert(name.clone()) {
             continue;
         }
-        let Some(g) = app.graphs.compiled(&a.graph_id) else { continue };
-        let mut schema = crate::api::assistants::input_schema(&g.graph, &a.graph_id);
+        // A leftover custom assistant can outlive a restart while its graph stays dormant
+        // and uncompiled. List it without compiling. Runs still require graphs.get.
+        let mut schema = match app.graphs.compiled(&a.graph_id) {
+            Some(g) => crate::api::assistants::input_schema(&g.graph, &a.graph_id),
+            None => json!({"type": "object"}),
+        };
         simplify(&mut schema);
         if let Value::Object(m) = &mut schema {
             m.entry("type").or_insert(json!("object"));

@@ -550,4 +550,64 @@ async fn postgres_runtime_activation_hides_disabled_defaults() {
             .unwrap()
             .is_some()
     );
+    let (s, search) = call(
+        &restarted.router,
+        "POST",
+        "/assistants/search",
+        Some(json!({"limit": 100})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let custom = search
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "custom-optional")
+        .unwrap_or_else(|| panic!("restart omitted custom-optional from search: {search}"));
+    let custom_id = custom["assistant_id"].as_str().unwrap().to_string();
+    let (s, got) = call(
+        &restarted.router,
+        "GET",
+        &format!("/assistants/{custom_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{got}");
+    let (s, mcp) = call(
+        &restarted.router,
+        "POST",
+        "/mcp",
+        Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{mcp}");
+    let tools = mcp["result"]["tools"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        tools.iter().any(|t| t["name"] == "custom-optional"),
+        "restart omitted custom-optional from MCP tools/list: {mcp}"
+    );
+    assert!(
+        !tools.iter().any(|t| t["name"] == "optional"),
+        "restart listed hidden default on MCP tools/list: {mcp}"
+    );
+    assert_eq!(
+        restarted.optional_compiles.load(Ordering::SeqCst),
+        0,
+        "listing compiled the dormant optional graph"
+    );
+    let (s, mcp_call) = call(
+        &restarted.router,
+        "POST",
+        "/mcp",
+        Some(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "custom-optional", "arguments": {"count": 0}}})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{mcp_call}");
+    assert!(
+        mcp_call.get("error").is_some() || mcp_call["result"]["isError"] == true,
+        "restart MCP custom assistant call succeeded while graph inactive: {mcp_call}"
+    );
 }

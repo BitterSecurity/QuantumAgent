@@ -18,7 +18,7 @@ Enable compiles the dormant factory once, writes the deterministic system defaul
 
 Disable hides that system default assistant from search and count before pagination, from MCP tool listing, and from direct UUID reads. `GET`, `DELETE`, graph, schemas, and subgraphs go through the authorized assistant lookup. `PATCH`, versions, and latest apply the same hide in those handlers. Cron create treats the hidden default UUID as missing on in-memory and PostgreSQL stores. A new run fails because the graph is inactive. A run that already holds `Arc<Graph>` may finish.
 
-Custom assistants of a disabled graph stay listed. Their runs fail while the graph is inactive.
+Custom assistants of a disabled graph stay listed, including after restart when that graph is dormant and uncompiled. Listing does not compile the graph. Their runs fail while the graph is inactive.
 
 ## Scope
 
