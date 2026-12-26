@@ -1719,7 +1719,7 @@ dependencies = [
 
 [[package]]
 name = "quantum-agent"
-version = "0.0.1"
+version = "0.0.4"
 dependencies = [
  "indexmap",
  "libc",
@@ -1735,7 +1735,7 @@ dependencies = [
 
 [[package]]
 name = "quantum-agent-api"
-version = "0.0.1"
+version = "0.0.4"
 dependencies = [
  "async-trait",
  "axum",
@@ -1771,7 +1771,7 @@ dependencies = [
 
 [[package]]
 name = "quantum-agent-checkpoint"
-version = "0.0.1"
+version = "0.0.4"
 dependencies = [
  "aes",
  "eax",
@@ -1787,7 +1787,7 @@ dependencies = [
 
 [[package]]
 name = "quantum-agent-checkpoint-postgres"
-version = "0.0.1"
+version = "0.0.4"
 dependencies = [
  "futures",
  "indexmap",
@@ -1802,7 +1802,7 @@ dependencies = [
 
 [[package]]
 name = "quantum-agent-derive"
-version = "0.0.1"
+version = "0.0.4"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1811,7 +1811,7 @@ dependencies = [
 
 [[package]]
 name = "quantum-agent-llm"
-version = "0.0.1"
+version = "0.0.4"
 dependencies = [
  "futures",
  "indexmap",
@@ -1828,7 +1828,7 @@ dependencies = [
 
 [[package]]
 name = "quantum-agent-sdk"
-version = "0.0.1"
+version = "0.0.4"
 dependencies = [
  "async-stream",
  "bytes",

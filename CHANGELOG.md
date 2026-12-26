@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Prepare the 0.0.4 lockstep crate release so `quantum-agent-harness` can publish `FileInfo.is_symlink` ([PR #48](https://github.com/BitterSecurity/QuantumAgent/pull/48)).
+- Prepare the 0.0.4 lockstep crate release so `quantum-agent-harness` can publish `FileInfo.is_symlink`. Refresh `benchmarks/server-load/Cargo.lock` so the separate server-load workspace records the new path crate versions ([PR #48](https://github.com/BitterSecurity/QuantumAgent/pull/48)).
 
 ## 0.0.4 (2026-12-26)
 

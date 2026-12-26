@@ -9,7 +9,7 @@ Start a release only after the maintainer chooses a version and authorizes publi
 ## Prepare a release
 
 1. Fetch the latest `main` and create a temporary `release/v<VERSION>` branch for the chosen version. Review `CHANGELOG.md`, `NOTICE`, `PROVENANCE.md`, and the license files. Check that each package includes the files its license requires. The `quantum-agent-api` crate includes Apache-2.0 and Elastic-2.0 material.
-2. Set the new version in `[workspace.package]` in `Cargo.toml`. Update every exact `quantum-agent` and `quantum-agent-*` dependency version in `[workspace.dependencies]` to the same version. `tools/release_policy.py` rejects a path dependency there that does not require the workspace version. Run `cargo update --workspace` and commit `Cargo.lock`.
+2. Set the new version in `[workspace.package]` in `Cargo.toml`. Update every exact `quantum-agent` and `quantum-agent-*` dependency version in `[workspace.dependencies]` to the same version. `tools/release_policy.py` rejects a path dependency there that does not require the workspace version. Run `cargo update --workspace` and commit `Cargo.lock`. Also run `cargo update --workspace --manifest-path benchmarks/server-load/Cargo.toml` and commit `benchmarks/server-load/Cargo.lock`, because that separate workspace records the path crate versions.
 3. Run the local release gates. `--services` starts disposable PostgreSQL and Redis containers for tests. This command requires Docker, `jq`, `cargo-hack`, and `cargo-deny`.
 
    ```sh
