@@ -79,6 +79,7 @@ async fn assistant_query(app: &App, who: &ReqAuth, b: &Map<String, Value>) -> Ap
     Ok(AssistantQuery {
         metadata: value.get("metadata").filter(|m| m.as_object().is_some_and(|m| !m.is_empty())).cloned(),
         graph_id: field_str(b, "graph_id").map(String::from),
+        hidden_assistant_ids: app.hidden_default_assistant_ids(),
         name: field_str(b, "name").map(String::from),
         auth,
         sort_by: field_str(b, "sort_by").unwrap_or("created_at").to_string(),
@@ -123,7 +124,27 @@ fn assistant_uuid(id: &str) -> ApiResult<()> {
 async fn authorized(app: &App, who: &ReqAuth, id: &str, action: &str) -> ApiResult<Option<Assistant>> {
     assistant_uuid(id)?;
     let (filter, _) = app.authorize(who, "assistants", action, json!({"assistant_id": id})).await?;
-    Ok(app.meta.assistant_get(id).await?.filter(|a| passes(&a.metadata, filter.as_ref())))
+    Ok(app
+        .meta
+        .assistant_get(id)
+        .await?
+        .filter(|a| !app.hidden_default_assistant(a) && passes(&a.metadata, filter.as_ref())))
+}
+
+async fn hide_inactive_default(app: &App, id: &str) -> ApiResult<()> {
+    if app
+        .meta
+        .assistant_get(id)
+        .await?
+        .is_some_and(|a| app.hidden_default_assistant(&a))
+    {
+        return Err(assistant_missing(
+            app,
+            id,
+            ApiError::not_found(format!("Assistant {id} not found")),
+        ));
+    }
+    Ok(())
 }
 
 fn assistant_missing(app: &App, id: &str, dev_error: ApiError) -> ApiError {
@@ -137,6 +158,7 @@ pub async fn get_one(State(app): State<App>, who: ReqAuth, Path(id): Path<String
 
 pub async fn update(State(app): State<App>, who: ReqAuth, Path(id): Path<String>, body: Bytes) -> ApiResult<Response> {
     assistant_uuid(&id)?;
+    hide_inactive_default(&app, &id).await?;
     let b = body_valid(&body, "AssistantPatch")?;
     config_valid(&b)?;
     let value = json!({
@@ -224,6 +246,7 @@ pub async fn delete(State(app): State<App>, who: ReqAuth, Path(id): Path<String>
 
 pub async fn versions(State(app): State<App>, who: ReqAuth, Path(id): Path<String>, body: Bytes) -> ApiResult<Response> {
     assistant_uuid(&id)?;
+    hide_inactive_default(&app, &id).await?;
     let b = body_valid(&body, "AssistantVersionsSearchRequest")?;
     let (filter, _) = app.authorize(&who, "assistants", "read", json!({"assistant_id": id})).await?;
     let versions = app
@@ -245,6 +268,7 @@ pub async fn versions(State(app): State<App>, who: ReqAuth, Path(id): Path<Strin
 
 pub async fn set_latest(State(app): State<App>, who: ReqAuth, Path(id): Path<String>, body: Bytes) -> ApiResult<Response> {
     assistant_uuid(&id)?;
+    hide_inactive_default(&app, &id).await?;
     let b = body_valid(&body, "AssistantVersionChange")?;
     let version = field_i64(&b, "version", 0);
     let (filter, _) = app.authorize(&who, "assistants", "update", json!({"assistant_id": id, "version": version})).await?;

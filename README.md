@@ -299,7 +299,8 @@ cached locked dependencies and the configured Rust toolchain. See
 the full procedure. SDK doctests are separate from this matrix.
 
 The API crate hosts compatible HTTP endpoints; applications can register their
-own graphs and tools.
+own graphs and tools. Known optional graphs can stay dormant until a host enables
+them; see [Runtime graph activation](docs/GRAPH_ACTIVATION.md).
 
 ## Licenses
 
