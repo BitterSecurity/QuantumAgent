@@ -107,6 +107,7 @@ impl Backend for CompositeBackend {
                     all.push(FileInfo {
                         path: p.clone(),
                         is_dir: true,
+                        is_symlink: false,
                         size: 0,
                         modified_at: String::new(),
                     });
