@@ -20,7 +20,7 @@ This guide describes the CLI on `main`. The published `quantum-agent-cli` 0.0.1 
 From crates.io:
 
 ```sh
-cargo install quantum-agent-cli --version 0.0.1 --locked
+cargo install quantum-agent-cli --version 0.0.4 --locked
 quantum-agent --version
 ```
 
@@ -66,7 +66,7 @@ The repository lists its templates in `templates/index.json`: `deep-agent`, `age
 
 The CLI generates a server crate in `.quantum-agent/server/`. That crate depends on `quantum-agent-api` from the same source as your graph crates' `quantum-agent` dependency, so the server links one engine. The CLI accepts these `quantum-agent` dependencies:
 
-- A crates.io version requirement, such as `quantum-agent = "=0.0.1"`, or a table with `version` and neither `git` nor `path`. The server takes `quantum-agent-api` with the same requirement.
+- A crates.io version requirement, such as `quantum-agent = "=0.0.4"`, or a table with `version` and neither `git` nor `path`. The server takes `quantum-agent-api` with the same requirement.
 - A Git dependency, with its `rev`, `tag`, or `branch` copied as written.
 - A path dependency on a Quantum Agent checkout.
 - Any of the above, inherited from `[workspace.dependencies]` with `workspace = true`.
@@ -224,7 +224,7 @@ A graph entry is `"<crate dir>:<function>"`. The crate directory is relative to 
 | `this quantum-agent binary was not built from a git checkout, so it has no QuantumAgent commit to pin` | Only `quantum-agent-cli` 0.0.1 prints this. Pass `--quantum-agent-rev <commit>`, or `--quantum-agent` with a Git URL or local checkout. |
 | `this CLI generates server projects from a Git or path dependency` | Only `quantum-agent-cli` 0.0.1 prints this. Replace the crates.io requirement in the graph crate's `Cargo.toml` with `quantum-agent = { git = "https://github.com/BitterSecurity/quantum-agent", rev = "<commit>" }` or a `path`. |
 | ``no `version`, `git` or `path` `` | Give the graph crate's `quantum-agent` dependency a crates.io version, a Git URL, or a path. |
-| ``no graph crate depends on `quantum-agent` `` | Add that dependency, for example `quantum-agent = "=0.0.1"`, to a graph crate, or pass `--quantum-agent`. |
+| ``no graph crate depends on `quantum-agent` `` | Add that dependency, for example `quantum-agent = "=0.0.4"`, to a graph crate, or pass `--quantum-agent`. |
 | ``crate `<name>` depends on QuantumAgent from <A>, but --quantum-agent/--quantum-agent-rev (or QUANTUM_AGENT/QUANTUM_AGENT_REV) give <B>`` | Drop the option or the environment variable, or change the crate's dependency. |
 | ``template `<id>` pins QuantumAgent <source>`` | Drop `--quantum-agent` and `--quantum-agent-rev` when you use an agent template. |
 | ``it takes quantum-agent-harness from crates.io, so it must also declare `quantum-agent` `` | The template at that harness revision is incomplete. Pick another `--templates-rev`, or add the `quantum-agent = "=<version>"` that the harness release depends on to the template. |

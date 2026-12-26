@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Prepare the 0.0.4 lockstep crate release so `quantum-agent-harness` can publish `FileInfo.is_symlink`.
+
+## 0.0.4 (2026-12-26)
+
+- Put every published workspace crate, including `quantum-agent-harness`, on version 0.0.4. Harness listing rows now include last-component `is_symlink` from [PR #47](https://github.com/BitterSecurity/QuantumAgent/pull/47). crates.io `quantum-agent-harness` 0.0.3 has no `is_symlink` field. The lockstep version is 0.0.4 because a harness-only 0.0.4 cannot package against published `quantum-agent-llm` 0.0.1, which has no `gateway` feature.
 - Enforce the shared SDK version and historical consumer contract. Render local PNGs from the completed Mermaid drawing rather than fetching the script twice ([PR #41](https://github.com/BitterSecurity/quantum-agent/pull/41)).
 
 - Report subscription errors through the fallible SDK API. Check offline consumer compatibility across feature sets, compare dependency inventories and export CycloneDX SBOMs and Rustdoc in [PR #41](https://github.com/BitterSecurity/quantum-agent/pull/41).
@@ -39,7 +44,7 @@ The private development history contains the detailed pre-public change record. 
 
 ## Quantum Agent Harness
 
-Release history of the `quantum-agent-harness` crate, imported from its former repository. Its versions are 0.0.1 to 0.0.3; the next lockstep release moves every crate to one version.
+Release history of the `quantum-agent-harness` crate, imported from its former repository. Its versions are 0.0.1 to 0.0.3. Version 0.0.4 is the first lockstep release with the other workspace crates.
 
 ### 0.0.3 (2026-12-08)
 

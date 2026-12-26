@@ -1,7 +1,6 @@
 [package]
 name = "quantum-agent-harness"
-# The harness keeps its published version until a lockstep release PR unifies the workspace.
-version = "0.0.3"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

@@ -5,7 +5,7 @@ members = ["crates/*", "examples/*", "tests-integration"]
 exclude = ["templates"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.0.4"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -13,14 +13,14 @@ repository = "https://github.com/BitterSecurity/quantum-agent"
 publish = true
 
 [workspace.dependencies]
-quantum-agent = { path = "crates/quantum-agent", version = "=0.0.1" }
-quantum-agent-checkpoint = { path = "crates/quantum-agent-checkpoint", version = "=0.0.1" }
-quantum-agent-checkpoint-conformance = { path = "crates/quantum-agent-checkpoint-conformance", version = "=0.0.1" }
-quantum-agent-checkpoint-postgres = { path = "crates/quantum-agent-checkpoint-postgres", version = "=0.0.1" }
-quantum-agent-checkpoint-sqlite = { path = "crates/quantum-agent-checkpoint-sqlite", version = "=0.0.1" }
-quantum-agent-derive = { path = "crates/quantum-agent-derive", version = "=0.0.1" }
-quantum-agent-llm = { path = "crates/quantum-agent-llm", version = "=0.0.1" }
-quantum-agent-sdk = { path = "crates/quantum-agent-sdk", version = "=0.0.1" }
+quantum-agent = { path = "crates/quantum-agent", version = "=0.0.4" }
+quantum-agent-checkpoint = { path = "crates/quantum-agent-checkpoint", version = "=0.0.4" }
+quantum-agent-checkpoint-conformance = { path = "crates/quantum-agent-checkpoint-conformance", version = "=0.0.4" }
+quantum-agent-checkpoint-postgres = { path = "crates/quantum-agent-checkpoint-postgres", version = "=0.0.4" }
+quantum-agent-checkpoint-sqlite = { path = "crates/quantum-agent-checkpoint-sqlite", version = "=0.0.4" }
+quantum-agent-derive = { path = "crates/quantum-agent-derive", version = "=0.0.4" }
+quantum-agent-llm = { path = "crates/quantum-agent-llm", version = "=0.0.4" }
+quantum-agent-sdk = { path = "crates/quantum-agent-sdk", version = "=0.0.4" }
 base64 = "0.23"
 futures = "0.3"
 indexmap = "2"
