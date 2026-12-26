@@ -289,7 +289,7 @@
     "path": "/"
    },
    "expect": {
-    "content": "['/.dotdir/', '/.hidden.txt', '/a..b.txt', '/bad_utf8.txt', '/big_bad_utf8.txt', '/binary.dat', '/blank.txt', '/breaks.txt', '/clip.MKV', '/crlf.txt', '/empty.gif', '/empty.txt', '/empty_dir/', '/grep_long.txt', \"/it's.txt\", '/late_bad_utf8.txt', '/link_in.txt', '/link_in_dir/', '/long_line.txt', '/long_rows.txt', '/many.txt', '/no_newline.txt', '/pixel.png', '/src/', '/top.py', '/trailing_blanks.txt', '/unicode.txt']",
+    "content": "['/.dotdir/', '/.hidden.txt', '/a..b.txt', '/bad_utf8.txt', '/big_bad_utf8.txt', '/binary.dat', '/blank.txt', '/breaks.txt', '/clip.MKV', '/crlf.txt', '/empty.gif', '/empty.txt', '/empty_dir/', '/grep_long.txt', \"/it's.txt\", '/late_bad_utf8.txt', '/link_broken', '/link_in.txt', '/link_in_dir', '/link_out.txt', '/link_out_dir', '/long_line.txt', '/long_rows.txt', '/many.txt', '/no_newline.txt', '/pixel.png', '/src/', '/top.py', '/trailing_blanks.txt', '/unicode.txt']",
     "status": "success"
    }
   },
