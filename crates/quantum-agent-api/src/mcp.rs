@@ -219,7 +219,7 @@ async fn list_tools(app: &App, who: &ReqAuth, cursor: Option<&str>) -> Result<Va
         if !seen.insert(name.clone()) {
             continue;
         }
-        let Some(g) = app.graphs.get(&a.graph_id) else { continue };
+        let Some(g) = app.graphs.compiled(&a.graph_id) else { continue };
         let mut schema = crate::api::assistants::input_schema(&g.graph, &a.graph_id);
         simplify(&mut schema);
         if let Value::Object(m) = &mut schema {

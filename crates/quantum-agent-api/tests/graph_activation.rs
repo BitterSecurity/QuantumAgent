@@ -434,6 +434,22 @@ async fn exercise(h: &Harness) {
         !tools.iter().any(|t| t["name"] == "optional"),
         "MCP listed hidden default: {mcp}"
     );
+    assert!(
+        tools.iter().any(|t| t["name"] == "custom-optional"),
+        "MCP omitted custom assistant of a disabled graph: {mcp}"
+    );
+    let (s, mcp_call) = call(
+        r,
+        "POST",
+        "/mcp",
+        Some(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "custom-optional", "arguments": {"count": 0}}})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{mcp_call}");
+    assert!(
+        mcp_call.get("error").is_some() || mcp_call["result"]["isError"] == true,
+        "MCP custom assistant call succeeded while graph disabled: {mcp_call}"
+    );
 
     let (s, unknown) = enable(r, "missing", true).await;
     assert_ne!(s, StatusCode::OK, "{unknown}");

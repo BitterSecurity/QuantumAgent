@@ -179,6 +179,12 @@ impl GraphRegistry {
             .flatten()
     }
 
+    /// The compiled graph of a known id, including an inactive graph that already compiled.
+    /// Listing a custom assistant still needs this schema after disable. Runs stay on [`get`].
+    pub(crate) fn compiled(&self, graph_id: &str) -> Option<&RegisteredGraph> {
+        self.graphs.get(graph_id)?.compiled.get()
+    }
+
     /// The description of a graph (`quantum-agent.json` `{"path", "description"}`): its default
     /// assistant's `description`.
     pub fn set_description(&mut self, graph_id: &str, description: impl Into<String>) -> &mut Self {
