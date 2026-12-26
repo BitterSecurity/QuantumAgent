@@ -49,13 +49,15 @@ pub type Fut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub struct FileInfo {
     pub path: String,
     pub is_dir: bool,
+    /// Last path component is a symlink, from lstat. Not the followed target.
+    pub is_symlink: bool,
     pub size: u64,
     pub modified_at: String,
 }
 
 impl FileInfo {
     pub fn to_json(&self) -> Value {
-        json!({"path": self.path, "is_dir": self.is_dir, "size": self.size, "modified_at": self.modified_at})
+        json!({"path": self.path, "is_dir": self.is_dir, "is_symlink": self.is_symlink, "size": self.size, "modified_at": self.modified_at})
     }
 }
 

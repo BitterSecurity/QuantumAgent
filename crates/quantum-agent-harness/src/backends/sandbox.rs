@@ -87,9 +87,16 @@ fn parse_ls(output: &str, path: &str) -> LsResult {
         ) else {
             continue;
         };
+        let Some(is_symlink) = row.get("is_symlink").and_then(Value::as_bool) else {
+            return LsResult {
+                error: Some(format!("Path '{path}': listing row missing is_symlink")),
+                entries: None,
+            };
+        };
         entries.push(FileInfo {
             path: path.to_owned(),
             is_dir,
+            is_symlink,
             size: row.get("size").and_then(Value::as_u64).unwrap_or(0),
             modified_at: row
                 .get("modified_at")
@@ -264,6 +271,7 @@ fn parse_glob(response: &ExecuteResponse, root: &str) -> GlobResult {
         result.matches.push(FileInfo {
             path: absolute,
             is_dir: row.get("is_dir").and_then(Value::as_bool).unwrap_or(false),
+            is_symlink: false,
             size: 0,
             modified_at: String::new(),
         });

@@ -310,3 +310,55 @@ async fn remote_search_does_not_follow_symlinks_outside_root() {
     fs::remove_dir_all(root).unwrap();
     fs::remove_file(outside).unwrap();
 }
+
+#[test]
+fn parse_ls_fails_the_listing_when_a_row_lacks_is_symlink() {
+    let missing = parse_ls(
+        r#"{"path":"/a.txt","is_dir":false,"size":1,"modified_at":""}"#,
+        "/",
+    );
+    assert!(missing.error.is_some(), "{missing:?}");
+    assert!(missing.entries.is_none());
+
+    let present = parse_ls(
+        r#"{"path":"/a.txt","is_dir":false,"is_symlink":true,"size":1,"modified_at":""}"#,
+        "/",
+    );
+    assert!(present.error.is_none(), "{:?}", present.error);
+    let entries = present.entries.unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].is_symlink);
+    assert!(!entries[0].is_dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn remote_ls_runs_ls_script_on_a_real_directory() {
+    use std::os::unix::fs::symlink;
+
+    let root = std::env::temp_dir().join(format!("quantum-ls-symlink-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("regular.txt"), "plain").unwrap();
+    symlink("regular.txt", root.join("link.txt")).unwrap();
+    let backend = SandboxBackend::new(Arc::new(LocalTransport));
+    let mut cx = BackendCx::default();
+    let root_str = root.to_str().unwrap();
+
+    let listed = backend.ls(&mut cx, root_str).await.unwrap();
+    assert!(listed.error.is_none(), "{:?}", listed.error);
+    let entries = listed.entries.unwrap();
+    let regular = entries
+        .iter()
+        .find(|item| item.path.ends_with("regular.txt"))
+        .unwrap();
+    let link = entries
+        .iter()
+        .find(|item| item.path.ends_with("link.txt"))
+        .unwrap();
+    assert!(!regular.is_symlink);
+    assert!(!regular.is_dir);
+    assert!(link.is_symlink);
+    assert!(!link.is_dir);
+
+    fs::remove_dir_all(root).unwrap();
+}

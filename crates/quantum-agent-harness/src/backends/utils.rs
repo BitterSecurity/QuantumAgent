@@ -416,6 +416,7 @@ pub fn ls(files: &Files, path: &str) -> Vec<FileInfo> {
         out.push(FileInfo {
             path: k.clone(),
             is_dir: false,
+            is_symlink: false,
             size: byte_size(fd),
             modified_at: fd
                 .get("modified_at")
@@ -427,6 +428,7 @@ pub fn ls(files: &Files, path: &str) -> Vec<FileInfo> {
     out.extend(subdirs.into_iter().map(|p| FileInfo {
         path: p,
         is_dir: true,
+        is_symlink: false,
         size: 0,
         modified_at: String::new(),
     }));
@@ -858,6 +860,7 @@ pub fn glob(files: &Files, pattern: &str, path: Option<&str>) -> Result<Vec<File
         .map(|(k, v, m)| FileInfo {
             path: k.clone(),
             is_dir: false,
+            is_symlink: false,
             size: byte_size(v),
             modified_at: m,
         })

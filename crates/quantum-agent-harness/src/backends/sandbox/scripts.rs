@@ -1,16 +1,16 @@
 //! Python 3 helpers executed inside the remote sandbox. Inputs are encoded arguments.
 
 pub(super) const LS_SCRIPT: &str = r#"
-import base64, json, os, sys
+import base64, json, os, stat, sys
 path = base64.b64decode(sys.argv[1]).decode('utf-8')
 try:
     with os.scandir(path) as entries:
         for entry in entries:
             try:
-                stat = entry.stat(follow_symlinks=False)
-                print(json.dumps({'path': os.path.join(path, entry.name), 'is_dir': entry.is_dir(follow_symlinks=False), 'size': stat.st_size, 'modified_at': ''}))
+                st = entry.stat(follow_symlinks=False)
+                print(json.dumps({'path': os.path.join(path, entry.name), 'is_dir': entry.is_dir(follow_symlinks=False), 'is_symlink': stat.S_ISLNK(st.st_mode), 'size': st.st_size, 'modified_at': ''}))
             except OSError:
-                print(json.dumps({'path': os.path.join(path, entry.name), 'is_dir': entry.is_dir(follow_symlinks=False), 'size': 0, 'modified_at': ''}))
+                print(json.dumps({'path': os.path.join(path, entry.name), 'is_dir': entry.is_dir(follow_symlinks=False), 'is_symlink': entry.is_symlink(), 'size': 0, 'modified_at': ''}))
 except FileNotFoundError:
     print(json.dumps({'error': 'path_not_found'}))
 except NotADirectoryError:

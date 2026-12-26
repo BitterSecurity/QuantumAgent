@@ -133,15 +133,23 @@ fn value_error(msg: String) -> Fail {
     quantum_agent::errors::fail("ValueError", msg)
 }
 
-/// `datetime.fromtimestamp(st_mtime).isoformat()` (local time; only its presence is compared).
-fn mtime(p: &Path) -> String {
-    p.metadata()
-        .and_then(|m| m.modified())
+fn format_mtime(modified: std::io::Result<std::time::SystemTime>) -> String {
+    modified
         .map(|t| {
             let d = t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
             format!("{}.{:06}", d.as_secs(), d.subsec_micros())
         })
         .unwrap_or_default()
+}
+
+/// `datetime.fromtimestamp(st_mtime).isoformat()` (local time; only its presence is compared).
+fn mtime(p: &Path) -> String {
+    format_mtime(p.metadata().and_then(|m| m.modified()))
+}
+
+/// Listing mtime of the last path component, without following a symlink.
+fn lstat_mtime(p: &Path) -> String {
+    format_mtime(p.symlink_metadata().and_then(|m| m.modified()))
 }
 
 impl FilesystemBackend {
@@ -238,8 +246,38 @@ impl FilesystemBackend {
         Some(FileInfo {
             path: if dir { format!("{shown}/") } else { shown },
             is_dir: dir,
+            is_symlink: false,
             size,
             modified_at: mtime(p),
+        })
+    }
+
+    /// Listing path of `p` itself. Does not canonicalize, so a symlink whose target
+    /// leaves the root still has a virtual path under the listed directory.
+    fn listing_shown(&self, p: &Path) -> Option<String> {
+        if self.virtual_mode {
+            let rel = p.strip_prefix(&self.cwd).ok()?;
+            Some(format!("/{}", rel.to_string_lossy().replace('\\', "/")))
+        } else {
+            Some(p.to_string_lossy().into_owned())
+        }
+    }
+
+    fn listing_info(&self, p: &Path) -> Option<FileInfo> {
+        let meta = p.symlink_metadata().ok()?;
+        let is_symlink = meta.file_type().is_symlink();
+        let is_dir = !is_symlink && meta.is_dir();
+        if !is_symlink && !meta.is_file() && !is_dir {
+            return None;
+        }
+        let shown = self.listing_shown(p)?;
+        let size = if is_dir { 0 } else { meta.len() };
+        Some(FileInfo {
+            path: if is_dir { format!("{shown}/") } else { shown },
+            is_dir,
+            is_symlink,
+            size,
+            modified_at: lstat_mtime(p),
         })
     }
 
@@ -260,12 +298,7 @@ impl FilesystemBackend {
         }
         let mut out = Vec::new();
         for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let p = e.path();
-            if p.is_file() {
-                out.extend(self.info(&p, false));
-            } else if p.is_dir() {
-                out.extend(self.info(&p, true));
-            }
+            out.extend(self.listing_info(&e.path()));
         }
         out.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(LsResult {
@@ -903,5 +936,75 @@ mod tests {
         let r = grep_file(&bytes);
         assert!(r.matches.is_empty());
         assert!(r.error.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn virtual_ls_lists_symlink_entries_from_lstat() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!(
+            "qah-ls-symlink-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let outside = std::env::temp_dir().join(format!(
+            "qah-ls-outside-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(root.join("real-dir")).unwrap();
+        std::fs::write(root.join("regular.txt"), "plain").unwrap();
+        std::fs::write(root.join("target.txt"), "followed-target-bytes").unwrap();
+        std::fs::write(&outside, "outside-secret").unwrap();
+        symlink("target.txt", root.join("in-root-file")).unwrap();
+        symlink("real-dir", root.join("to-dir")).unwrap();
+        symlink("missing-target", root.join("broken")).unwrap();
+        symlink(&outside, root.join("outside-link")).unwrap();
+
+        let backend = FilesystemBackend::new(&root, true);
+        let listed = backend.ls_sync("/").unwrap();
+        assert!(listed.error.is_none(), "{:?}", listed.error);
+        let entries = listed.entries.unwrap();
+        let by_name = |name: &str| {
+            entries
+                .iter()
+                .find(|item| item.path == name || item.path == format!("{name}/"))
+                .unwrap_or_else(|| panic!("missing listing row {name}: {entries:?}"))
+        };
+
+        let regular = by_name("/regular.txt");
+        assert!(!regular.is_symlink);
+        assert!(!regular.is_dir);
+
+        for name in ["/in-root-file", "/to-dir", "/broken", "/outside-link"] {
+            let row = by_name(name);
+            assert_eq!(row.path, name);
+            assert!(row.is_symlink, "{name}");
+            assert!(!row.is_dir, "{name}");
+        }
+
+        let link_meta = std::fs::symlink_metadata(root.join("in-root-file")).unwrap();
+        let target_meta = std::fs::metadata(root.join("in-root-file")).unwrap();
+        assert_eq!(by_name("/in-root-file").size, link_meta.len());
+        assert_ne!(link_meta.len(), target_meta.len());
+
+        let read = backend.read_sync("/in-root-file", 0, 10).unwrap();
+        assert!(read.error.is_none(), "{:?}", read.error);
+        assert!(
+            read.content
+                .as_deref()
+                .is_some_and(|text| text.contains("followed-target-bytes"))
+        );
+
+        let globbed = backend.glob_sync("*", Some("/")).unwrap();
+        assert!(
+            globbed.matches.iter().all(|item| !item.is_symlink),
+            "{:?}",
+            globbed.matches
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(&outside);
     }
 }
