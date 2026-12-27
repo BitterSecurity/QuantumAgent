@@ -1499,6 +1499,16 @@ fn after_seconds(run: &Run) -> f64 {
     run.kwargs.pointer("/config/configurable/__after_seconds__").and_then(Value::as_f64).unwrap_or(0.0)
 }
 
+fn initial_delay(run: &Run, at: chrono::DateTime<chrono::Utc>) -> Duration {
+    if run.attempt != 1 {
+        return Duration::ZERO;
+    }
+    match crate::crons::parse_iso(&run.created_at) {
+        Some(due) => (due - at).to_std().unwrap_or_default(),
+        None => Duration::from_secs_f64(after_seconds(run).max(0.0)),
+    }
+}
+
 /// `QUANTUM_AGENT_DEFAULT_RECURSION_LIMIT` (upstream `langgraph_api.utils.config`, default 10011):
 /// the `recursion_limit` for runs whose config does not give one. (The engine's own default of
 /// 25 applies only without the server.)
@@ -1513,7 +1523,7 @@ fn run_timeout() -> Duration {
     Duration::from_secs(secs)
 }
 
-/// Execute a queued run: wait for `after_seconds` and the thread, run the graph, record the
+/// Execute a queued run: wait until its stored due time and for the thread, run the graph, record the
 /// result, publish its completion and call its webhook.
 ///
 /// An attempt that fails on a transient database error (or panics) is put back in the queue
@@ -1664,10 +1674,10 @@ async fn execute_run(app: App, run: Run, h: Arc<RunHandle>, temporary: bool) -> 
         }
         return Ok(false);
     }
-    let delay = after_seconds(&run);
-    if delay > 0.0 && run.attempt == 1 {
+    let delay = initial_delay(&run, chrono::Utc::now());
+    if !delay.is_zero() {
         tokio::select! {
-            _ = tokio::time::sleep(Duration::from_secs_f64(delay)) => {}
+            _ = tokio::time::sleep(delay) => {}
             c = h.cancelled() => return finish_cancelled_pending(&app, &run, &h, &c).await.map(|()| false),
             _ = crate::state::stopped(&mut stop) => { h.release(); return Ok(false); }
         }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Proposed preservation of a delayed run's stored due time when a worker restarts. Pending runs imported from v2 retain their remaining wait or become eligible immediately after the due time; retries of runs already started keep their existing behavior ([PR #54](https://github.com/BitterSecurity/QuantumAgent/pull/54)).
+
 - Restore Decepticon-compatible bounded thread transcripts using selected checkpoint channels, scope binding and a 1 MiB page cap. Unsupported savers fail closed; PostgreSQL and memory savers implement the projection ([PR #53](https://github.com/BitterSecurity/QuantumAgent/pull/53)).
 
 - Prepare the 0.0.5 lockstep workspace release and update installation examples for the grouped activation API ([PR #52](https://github.com/BitterSecurity/QuantumAgent/pull/52)). This is proposed until registry publication.
