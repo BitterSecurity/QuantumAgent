@@ -53,6 +53,37 @@ async fn postgres_default_assistant_batch_rolls_back_all_versions() {
     assert_default_batch_atomic(h.app.meta.as_ref()).await;
 }
 
+#[tokio::test]
+async fn served_postgres_api_activates_and_hides_a_graph() {
+    let Some((h, _uri)) = postgres(false).await else {
+        return;
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, h.router).await.unwrap();
+    });
+    let client = reqwest::Client::new();
+    let base = format!("http://{address}");
+    let id = quantum_agent_api::state::default_assistant_id("optional");
+    let enabled = client
+        .post(format!("{base}/graph-active"))
+        .json(&json!({"graph_id":"optional", "active":true}))
+        .send().await.unwrap();
+    assert_eq!(enabled.status(), StatusCode::OK);
+    assert_eq!(enabled.json::<Value>().await.unwrap()["changed"], true);
+    let default = client.get(format!("{base}/assistants/{id}")).send().await.unwrap();
+    assert_eq!(default.status(), StatusCode::OK);
+    let disabled = client
+        .post(format!("{base}/graph-active"))
+        .json(&json!({"graph_id":"optional", "active":false}))
+        .send().await.unwrap();
+    assert_eq!(disabled.status(), StatusCode::OK);
+    let hidden = client.get(format!("{base}/assistants/{id}")).send().await.unwrap();
+    assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
+    server.abort();
+}
+
 fn counter(
     name: &'static str,
     sleep_ms: u64,
