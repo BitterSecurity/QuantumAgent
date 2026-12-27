@@ -216,16 +216,20 @@ const CANCEL_IN_FLIGHT_FAILED: &str = "failed to cancel in-flight runs for assis
 /// cancelled (`interrupt`, as upstream's); with `delete_threads`, also the threads whose
 /// `metadata.assistant_id` is the assistant (those the request may delete).
 pub async fn delete(State(app): State<App>, who: ReqAuth, Path(id): Path<String>, Query(q): Query<HashMap<String, String>>) -> ApiResult<Response> {
-    let activation_guard = app.graph_activation.lock().await;
     let not_found = || assistant_missing(&app, &id, ApiError::not_found(format!("Assistant with ID {id} not found")));
     let failed = || format!("failed to delete assistant {id}");
     let a = authorized(&app, &who, &id, "delete").await.map_err(|e| e.as_failure_of(failed))?;
+    let activation_guard = app.graph_activation.lock().await;
     let real = match &a {
         Some(a) => a.assistant_id.clone(),
         None if app.meta.assistant_get(&id).await.map_err(|e| ApiError::from(e).as_failure_of(failed))?.is_some() => return Err(not_found()),
         None => id.clone(),
     };
-    if a.as_ref().is_some_and(|assistant| app.active_system_default_assistant(assistant)) {
+    let current = app.meta.assistant_get(&real).await.during(failed)?;
+    if current.as_ref().is_some_and(|assistant| app.hidden_default_assistant(assistant)) {
+        return Err(not_found());
+    }
+    if current.as_ref().is_some_and(|assistant| app.active_system_default_assistant(assistant)) {
         return Err(ApiError::conflict(format!("active default assistant {real} cannot be deleted")));
     }
     if !app.meta.assistant_delete(&real).await.during(failed)? {

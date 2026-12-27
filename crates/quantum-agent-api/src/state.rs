@@ -503,43 +503,6 @@ impl AppState {
         Ok(())
     }
 
-    /// Ensure the deterministic system default assistant of `graph_id` exists.
-    /// An occupied non-system UUID is an error and leaves the graph inactive.
-    async fn ensure_default_assistant(&self, graph_id: &str) -> ApiResult<()> {
-        let id = default_assistant_id(graph_id);
-        let description = self.graph_descriptions.get(graph_id).cloned();
-        if let Some(a) = self.meta.assistant_get(&id).await? {
-            if a.metadata.get("created_by").and_then(Value::as_str) != Some("system")
-                || a.graph_id != graph_id
-            {
-                return Err(ApiError::conflict(format!("Assistant {id} already exists")));
-            }
-            if a.description != description {
-                self.meta
-                    .assistant_update(&id, &mut |a: &mut Assistant| {
-                        a.description = description.clone();
-                        true
-                    })
-                    .await?;
-            }
-            return Ok(());
-        }
-        let mut md = Map::new();
-        md.insert("created_by".into(), json!("system"));
-        let a = new_assistant(
-            id,
-            graph_id.to_string(),
-            json!({}),
-            json!({}),
-            md,
-            graph_id.to_string(),
-            description,
-        );
-        let v = a.current_version();
-        self.meta.assistant_create(a, vec![v]).await?;
-        Ok(())
-    }
-
     /// Enable or disable a known graph after serve. Returns whether the flag changed.
     /// Unknown ids, factory errors, and metadata errors do not return success.
     pub async fn set_graph_active(&self, graph_id: &str, active: bool) -> ApiResult<bool> {

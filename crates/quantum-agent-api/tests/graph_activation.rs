@@ -45,6 +45,14 @@ async fn memory_default_assistant_batch_rolls_back_all_versions() {
     assert_default_batch_atomic(&quantum_agent_api::meta::InMemoryMeta::default()).await;
 }
 
+#[tokio::test]
+async fn postgres_default_assistant_batch_rolls_back_all_versions() {
+    let Some((h, _uri)) = postgres(false).await else {
+        return;
+    };
+    assert_default_batch_atomic(h.app.meta.as_ref()).await;
+}
+
 fn counter(
     name: &'static str,
     sleep_ms: u64,
@@ -680,4 +688,44 @@ async fn batch_activation_failure_does_not_partly_enable_graphs() {
             .is_err()
     );
     assert!(app.graphs.is_active("optional"));
+}
+
+#[tokio::test]
+async fn active_system_default_rejects_destructive_mutations() {
+    let h = in_memory(true).await;
+    let id = quantum_agent_api::state::default_assistant_id("optional");
+    let path = format!("/assistants/{id}");
+    let (status, _) = call(&h.router, "DELETE", &path, None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    for body in [
+        json!({"name":"renamed"}),
+        json!({"graph_id":"core"}),
+        json!({"metadata":{"created_by":"user"}}),
+        json!({}),
+    ] {
+        let (status, _) = call(&h.router, "PATCH", &path, Some(body)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    let (status, _) = call(&h.router, "POST", &format!("{path}/latest"), Some(json!({"version":1}))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = call(&h.router, "PATCH", &path, Some(json!({"description":"operator note"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let stored = h.app.meta.assistant_get(&id).await.unwrap().unwrap();
+    assert_eq!(stored.graph_id, "optional");
+    assert_eq!(stored.metadata.get("created_by"), Some(&json!("system")));
+}
+
+#[tokio::test]
+async fn concurrent_activation_and_default_mutations_preserve_system_default() {
+    let h = in_memory(false).await;
+    let id = quantum_agent_api::state::default_assistant_id("optional");
+    let path = format!("/assistants/{id}");
+    let (enable_result, delete_result) = tokio::join!(
+        enable(&h.router, "optional", true),
+        call(&h.router, "DELETE", &path, None),
+    );
+    assert_eq!(enable_result.0, StatusCode::OK);
+    assert!(matches!(delete_result.0, StatusCode::NOT_FOUND | StatusCode::CONFLICT));
+    let stored = h.app.meta.assistant_get(&id).await.unwrap().unwrap();
+    assert_eq!(stored.metadata.get("created_by"), Some(&json!("system")));
 }
