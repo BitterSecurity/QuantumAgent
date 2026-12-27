@@ -125,9 +125,7 @@ pub async fn get(
     }
     let after = query.after_index.unwrap_or(0);
     let limit = query.limit.unwrap_or(40).clamp(1, 100);
-    let graph = super::threads::thread_and_graph(&app, &id)
-        .await?
-        .and_then(|(_, graph)| graph);
+    let graph = super::threads::graph_for_thread(&app, &thread).await?;
     let events = if let Some(graph) = graph {
         // Live get_state must still prepare the original graph's tasks before
         // applying completed pending writes. Preserve its internal control
@@ -209,4 +207,52 @@ pub async fn get(
         body,
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use quantum_agent::channels::Channel;
+    use quantum_agent::prelude::*;
+    use serde_json::json;
+
+    use crate::model::Thread;
+    use crate::{AppState, GraphRegistry, ServerConfig};
+
+    fn graph() -> Arc<Graph> {
+        let mut state = StateGraph::new([("messages", Channel::LastValue)]);
+        state
+            .add_node("noop", node_fn(|_, _| async { Ok(Vec::new()) }))
+            .unwrap();
+        state.add_edge(START, "noop").unwrap();
+        state.add_edge("noop", END).unwrap();
+        Arc::new(state.compile(CompileOpts::default()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn graph_selection_keeps_the_authorized_thread_snapshot() {
+        let first = graph();
+        let second = graph();
+        let mut registry = GraphRegistry::new();
+        registry.register("first", first.clone());
+        registry.register("second", second);
+        let app = AppState::new(ServerConfig::in_memory(registry)).await;
+        let id = "286e519a-a464-4772-9b22-f92716123e91";
+        let metadata =
+            json!({"graph_id":"first", "engagement_name":"fixture", "workspace_path":"/synthetic"});
+        let authorized = Thread::new(id.into(), metadata.as_object().unwrap().clone());
+        app.meta.thread_put(authorized.clone()).await.unwrap();
+        let changed =
+            json!({"graph_id":"second", "engagement_name":"other", "workspace_path":"/other"});
+        app.meta
+            .thread_put(Thread::new(id.into(), changed.as_object().unwrap().clone()))
+            .await
+            .unwrap();
+        let selected = super::super::threads::graph_for_thread(&app, &authorized)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(Arc::ptr_eq(&selected, &first));
+    }
 }

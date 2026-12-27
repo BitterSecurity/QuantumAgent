@@ -346,6 +346,11 @@ pub(crate) async fn thread_and_graph(
     }))
 }
 
+pub(crate) async fn graph_for_thread(app: &App, thread: &Thread) -> DbResult<Option<Arc<Graph>>> {
+    let latest_run = latest_run_graph(app, &thread.thread_id).await?;
+    Ok(thread_graph(app, thread, latest_run.as_deref()))
+}
+
 fn empty_state(thread_id: &str, checkpoint_id: Option<&str>) -> Value {
     json!({
         "values": {}, "next": [], "tasks": [], "metadata": null, "created_at": null,
