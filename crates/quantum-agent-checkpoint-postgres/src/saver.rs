@@ -18,6 +18,9 @@
 
 use std::collections::HashMap;
 
+#[path = "transcript.rs"]
+mod transcript;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1935,7 +1938,7 @@ async fn keep_latest_thread(c: &tokio_postgres::Client, t: &str) -> Result<(), E
     Ok(())
 }
 
-quantum_agent_checkpoint::async_checkpoint_saver!(PgSaver);
+quantum_agent_checkpoint::async_checkpoint_saver!(PgSaver, messages_tuple);
 
 #[cfg(test)]
 mod tests {

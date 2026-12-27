@@ -16,6 +16,7 @@ pub(crate) mod meta;
 pub(crate) mod runs;
 pub(crate) mod store;
 pub(crate) mod threads;
+mod transcript;
 
 /// The server's router: the API routes (groups per `http` options, custom auth on the protected
 /// ones), custom routes, a request body limit, CORS, request ids, a trace span per request, and
@@ -297,6 +298,7 @@ fn protected_routes(app: App) -> Router {
             .route("/threads/{id}", get(threads::get_one).patch(threads::update).delete(threads::delete))
             .route("/threads/{id}/copy", post(threads::copy))
             .route("/threads/{id}/state", get(threads::get_state).post(threads::update_state))
+            .route("/threads/{id}/transcript", get(transcript::get))
             .route("/threads/{id}/state/checkpoint", post(threads::get_state_at_body))
             .route("/threads/{id}/state/{checkpoint_id}", get(threads::get_state_at))
             .route("/threads/{id}/history", post(threads::history).get(threads::history_get))

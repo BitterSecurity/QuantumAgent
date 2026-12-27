@@ -17,6 +17,18 @@ use crate::BoxFut;
 
 /// The checkpointer contract (`langgraph.checkpoint.base.BaseCheckpointSaver`).
 pub trait BaseCheckpointSaver: Send + Sync + 'static {
+    fn messages_tuple(
+        &self,
+        _config: CheckpointConfig,
+        _channels: Vec<String>,
+    ) -> BoxFut<Result<Option<CheckpointTuple>, Error>> {
+        Box::pin(async {
+            Err(fail(
+                "NotImplementedError",
+                "messages-only checkpoint reads are not supported by this saver",
+            ))
+        })
+    }
     /// `get_tuple(config)`: the given checkpoint, or the namespace's latest without an id.
     fn get_tuple(&self, config: CheckpointConfig) -> BoxFut<Result<Option<CheckpointTuple>, Error>>;
     /// `list(config, filter=…, before=…, limit=…)`: newest first.
@@ -120,6 +132,14 @@ pub(crate) fn checkpoint_of(ck: &Ckpt, values: &[(String, CVal)], serde: &Serde)
 pub(crate) struct BaseSaver(pub(crate) Arc<dyn BaseCheckpointSaver>);
 
 impl CheckpointSaver for BaseSaver {
+    fn messages_tuple<'a>(
+        &'a self,
+        config: &'a CheckpointConfig,
+        channels: &'a [String],
+    ) -> BoxFuture<'a, Result<Option<CheckpointTuple>, Error>> {
+        self.0.messages_tuple(config.clone(), channels.to_vec())
+    }
+
     fn put<'a>(
         &'a self,
         thread: &'a str,

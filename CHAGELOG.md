@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Restore Decepticon-compatible bounded thread transcripts using selected checkpoint channels, scope binding and a 1 MiB page cap. Unsupported savers fail closed; PostgreSQL and memory savers implement the projection ([PR #53](https://github.com/BitterSecurity/QuantumAgent/pull/53)).
+
 - Prepare the 0.0.5 lockstep workspace release and update installation examples for the grouped activation API ([PR #52](https://github.com/BitterSecurity/QuantumAgent/pull/52)). This is proposed until registry publication.
 - Add grouped activation for known optional API graphs. The batch prepares graphs and applies default assistant metadata atomically before changing active flags; active system defaults reject deletion and non-description mutations. Coordination is process-local; release and live host verification remain pending ([issue #8](https://github.com/BitterSecurity/QuantumAgent/issues/8), [PR #51](https://github.com/BitterSecurity/QuantumAgent/pull/51)).
 - Prepare the 0.0.4 lockstep crate release so `quantum-agent-harness` can publish `FileInfo.is_symlink`. Refresh `benchmarks/server-load/Cargo.lock` so the separate server-load workspace records the new path crate versions ([PR #48](https://github.com/BitterSecurity/QuantumAgent/pull/48)).

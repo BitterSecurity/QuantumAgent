@@ -5,7 +5,7 @@ Make focused changes on a branch and open a pull request against `main`. Describ
 the behavior changed, the tests you ran, and any compatibility effect.
 
 For every pull request, add a concise entry under Unreleased in the root
-[`CHANGELOG.md`](CHANGELOG.md). Preserve earlier entries and link the pull request.
+[`CHAGELOG.md`](CHAGELOG.md). Preserve earlier entries and link the pull request.
 
 Run `bash tools/check.sh --services` before requesting review. This command
 needs Docker, `jq`, `cargo-hack`, and `cargo-deny`. It checks the whole

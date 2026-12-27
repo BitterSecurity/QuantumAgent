@@ -16,6 +16,7 @@ pub mod store;
 pub use indexmap;
 
 pub mod custom;
+mod messages;
 pub mod jsonplus;
 pub mod memory;
 pub use memory::MemorySaver;
@@ -828,6 +829,9 @@ pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T
 /// The built-in savers implement it; a user checkpointer implements the smaller
 /// [`custom::BaseCheckpointSaver`] and runs through [`Saver::from_base`].
 pub trait CheckpointSaver: std::any::Any + Send + Sync {
+    fn messages_tuple<'a>(&'a self, _config: &'a CheckpointConfig, _channels: &'a [String]) -> BoxFuture<'a, Result<Option<CheckpointTuple>, Error>> {
+        Box::pin(async { Err(fail("NotImplementedError", "messages-only checkpoint reads are not supported by this saver")) })
+    }
     /// Store the engine's checkpoint `ck` with `values` for the channels in `new_versions`.
     #[allow(clippy::too_many_arguments)]
     fn put<'a>(
@@ -969,6 +973,15 @@ pub trait SyncCheckpointSaver {
 pub struct Saver(Arc<dyn CheckpointSaver>);
 
 impl Saver {
+    pub fn messages_view(&self, mut controls: Vec<String>) -> Saver {
+        if !controls.iter().any(|channel| channel == "messages") { controls.push("messages".into()); }
+        Saver::from_base(Arc::new(messages::MessagesOnly { saver: self.clone(), channels: controls }))
+    }
+
+    pub async fn has_checkpoint(&self, config: &CheckpointConfig) -> Result<bool, Error> {
+        Ok(self.0.messages_tuple(config, &[]).await?.is_some())
+    }
+
     pub fn new(s: impl CheckpointSaver) -> Self {
         Saver(Arc::new(s))
     }
@@ -1187,7 +1200,18 @@ impl Saver {
 #[macro_export]
 macro_rules! async_checkpoint_saver {
     ($t:ty) => {
+        $crate::async_checkpoint_saver!(@impl $t,);
+    };
+    ($t:ty, messages_tuple) => {
+        $crate::async_checkpoint_saver!(@impl $t,
+            fn messages_tuple<'a>(&'a self, config: &'a $crate::base::CheckpointConfig, channels: &'a [String]) -> $crate::base::BoxFuture<'a, Result<Option<$crate::base::CheckpointTuple>, $crate::value::Error>> {
+                Box::pin(<$t>::messages_tuple(self, config, channels))
+            }
+        );
+    };
+    (@impl $t:ty, $($extra:item)*) => {
         impl $crate::base::CheckpointSaver for $t {
+            $($extra)*
             fn put<'a>(
                 &'a self,
                 thread: &'a str,
@@ -1451,6 +1475,13 @@ impl EncryptedSaver {
 }
 
 impl CheckpointSaver for EncryptedSaver {
+    fn messages_tuple<'a>(&'a self, config: &'a CheckpointConfig, channels: &'a [String]) -> BoxFuture<'a, Result<Option<CheckpointTuple>, Error>> {
+        Box::pin(async move {
+            let mut tuple = self.inner.0.messages_tuple(config, channels).await?;
+            if let Some(tuple) = &mut tuple { self.codec.decrypt_meta(&mut tuple.metadata); }
+            Ok(tuple)
+        })
+    }
     fn put<'a>(
         &'a self,
         thread: &'a str,
