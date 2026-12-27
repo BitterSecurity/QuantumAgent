@@ -3,7 +3,7 @@
 # count drops; raising one needs a reason in the commit message.
 quantum-agent 14 6185
 quantum-agent-api 5 21108
-quantum-agent-checkpoint 5 1378
+quantum-agent-checkpoint 5 1412
 quantum-agent-checkpoint-conformance 0 1319
 quantum-agent-checkpoint-postgres 11 1874
 quantum-agent-checkpoint-sqlite 2 1108

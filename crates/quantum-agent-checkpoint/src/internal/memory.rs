@@ -625,6 +625,80 @@ impl SyncCheckpointSaver for MemorySaver {
 }
 
 impl CheckpointSaver for MemorySaver {
+    fn messages_tuple<'a>(
+        &'a self,
+        config: &'a CheckpointConfig,
+        channels: &'a [String],
+    ) -> BoxFuture<'a, Result<Option<CheckpointTuple>, Error>> {
+        let inner = self.inner.lock().unwrap();
+        let tuple = inner
+            .ns_map(&config.thread_id, &config.checkpoint_ns)
+            .and_then(|checkpoints| {
+                let (id, stored) = match &config.checkpoint_id {
+                    Some(id) => (id.as_str(), checkpoints.get(id)?),
+                    None => {
+                        let (id, stored) = checkpoints.last_key_value()?;
+                        (id.as_str(), stored)
+                    }
+                };
+                let mut checkpoint = match &stored.body {
+                    Body::Public(body) => Checkpoint {
+                        v: body.v,
+                        id: body.id.clone(),
+                        ts: body.ts.clone(),
+                        channel_values: IndexMap::new(),
+                        channel_versions: body.channel_versions.clone(),
+                        versions_seen: body.versions_seen.clone(),
+                        updated_channels: body.updated_channels.clone(),
+                        extra: body.extra.clone(),
+                    },
+                    Body::Engine(_) => stored.body.public(),
+                };
+                for channel in channels {
+                    if let Some(version) = checkpoint.channel_versions.get(channel)
+                        && let Some(blob) = inner.blob(
+                            &config.thread_id,
+                            &config.checkpoint_ns,
+                            channel,
+                            version_of(version),
+                        )
+                    {
+                        checkpoint
+                            .channel_values
+                            .insert(channel.clone(), blob.clone());
+                    }
+                }
+                let pending_writes = inner
+                    .ordered_writes(&config.thread_id, &config.checkpoint_ns, id)
+                    .into_iter()
+                    .filter(|write| channels.contains(&write.channel))
+                    .map(|write| PendingWrite {
+                        task_id: write.task.clone(),
+                        channel: write.channel.clone(),
+                        value: write.value.clone(),
+                    })
+                    .collect();
+                Some(CheckpointTuple {
+                    config: CheckpointConfig::new(
+                        &config.thread_id,
+                        &config.checkpoint_ns,
+                        Some(id),
+                    ),
+                    checkpoint,
+                    metadata: stored.meta(),
+                    parent_config: stored.parent.as_deref().map(|parent| {
+                        CheckpointConfig::new(
+                            &config.thread_id,
+                            &config.checkpoint_ns,
+                            Some(parent),
+                        )
+                    }),
+                    pending_writes,
+                })
+            });
+        Box::pin(async move { Ok(tuple) })
+    }
+
     fn put<'a>(
         &'a self,
         thread: &'a str,
