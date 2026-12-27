@@ -16,9 +16,73 @@ use quantum_agent::errors::fail;
 use quantum_agent::graph::{NodeOpts, SubCheckpointer};
 use quantum_agent::prelude::*;
 use quantum_agent_api::launch::Setup;
+use quantum_agent_api::meta::{DefaultAssistantChange, MetaStore};
+use quantum_agent_api::state::new_assistant;
 use quantum_agent_api::{App, ServerConfig};
 use serde_json::{Map, Value, json};
 use tower::ServiceExt;
+
+async fn assert_default_batch_atomic(meta: &dyn MetaStore) {
+    let id = format!("batch-{}", uuid::Uuid::new_v4());
+    let seed = new_assistant(id.clone(), "core".into(), json!({}), json!({}), Map::new(), "seed".into(), Some("before".into()));
+    meta.assistant_create(seed.clone(), vec![seed.current_version()]).await.unwrap();
+    let before = meta.assistant_versions(&id, &|_| true).await.unwrap().unwrap();
+    let changes = vec![
+        DefaultAssistantChange::SetDescription {
+            id: id.clone(), expected_version: seed.version,
+            expected_created_at: seed.created_at.clone(), description: Some("after".into()),
+        },
+        DefaultAssistantChange::Create(Box::new(seed.clone())),
+    ];
+    assert!(meta.assistant_apply_batch(changes).await.is_err());
+    let unchanged = meta.assistant_get(&id).await.unwrap().unwrap();
+    assert_eq!((unchanged.version, unchanged.description), (seed.version, seed.description.clone()));
+    assert_eq!(meta.assistant_versions(&id, &|_| true).await.unwrap().unwrap().len(), before.len());
+}
+
+#[tokio::test]
+async fn memory_default_assistant_batch_rolls_back_all_versions() {
+    assert_default_batch_atomic(&quantum_agent_api::meta::InMemoryMeta::default()).await;
+}
+
+#[tokio::test]
+async fn postgres_default_assistant_batch_rolls_back_all_versions() {
+    let Some((h, _uri)) = postgres(false).await else {
+        return;
+    };
+    assert_default_batch_atomic(h.app.meta.as_ref()).await;
+}
+
+#[tokio::test]
+async fn served_postgres_api_activates_and_hides_a_graph() {
+    let Some((h, _uri)) = postgres(false).await else {
+        return;
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, h.router).await.unwrap();
+    });
+    let client = reqwest::Client::new();
+    let base = format!("http://{address}");
+    let id = quantum_agent_api::state::default_assistant_id("optional");
+    let enabled = client
+        .post(format!("{base}/graph-active"))
+        .json(&json!({"graph_id":"optional", "active":true}))
+        .send().await.unwrap();
+    assert_eq!(enabled.status(), StatusCode::OK);
+    assert_eq!(enabled.json::<Value>().await.unwrap()["changed"], true);
+    let default = client.get(format!("{base}/assistants/{id}")).send().await.unwrap();
+    assert_eq!(default.status(), StatusCode::OK);
+    let disabled = client
+        .post(format!("{base}/graph-active"))
+        .json(&json!({"graph_id":"optional", "active":false}))
+        .send().await.unwrap();
+    assert_eq!(disabled.status(), StatusCode::OK);
+    let hidden = client.get(format!("{base}/assistants/{id}")).send().await.unwrap();
+    assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
+    server.abort();
+}
 
 fn counter(
     name: &'static str,
@@ -610,4 +674,89 @@ async fn postgres_runtime_activation_hides_disabled_defaults() {
         mcp_call.get("error").is_some() || mcp_call["result"]["isError"] == true,
         "restart MCP custom assistant call succeeded while graph inactive: {mcp_call}"
     );
+}
+
+#[tokio::test]
+async fn batch_activation_failure_does_not_partly_enable_graphs() {
+    let h = in_memory(false).await;
+    let app = &h.app;
+
+    assert!(
+        app.set_graphs_active(&["optional", "broken"], true)
+            .await
+            .is_err()
+    );
+    assert!(!app.graphs.is_active("optional"));
+    assert!(!app.graphs.is_active("broken"));
+    assert!(app.assistant("optional").await.unwrap().is_none());
+    assert!(
+        app.meta
+            .assistant_get(&quantum_agent_api::state::default_assistant_id("optional"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        app.set_graphs_active(&["optional", "nested"], true).await.unwrap(),
+        vec![true, true]
+    );
+    assert!(app.graphs.is_active("optional"));
+    assert!(app.graphs.is_active("nested"));
+    assert_eq!(
+        app.set_graphs_active(&["optional"], true).await.unwrap(),
+        vec![false]
+    );
+
+    assert!(
+        app.set_graphs_active(&["optional", "missing"], false)
+            .await
+            .is_err()
+    );
+    assert!(app.graphs.is_active("optional"));
+    assert!(
+        app.set_graphs_active(&["optional", "optional"], false)
+            .await
+            .is_err()
+    );
+    assert!(app.graphs.is_active("optional"));
+}
+
+#[tokio::test]
+async fn active_system_default_rejects_destructive_mutations() {
+    let h = in_memory(true).await;
+    let id = quantum_agent_api::state::default_assistant_id("optional");
+    let path = format!("/assistants/{id}");
+    let (status, _) = call(&h.router, "DELETE", &path, None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    for body in [
+        json!({"name":"renamed"}),
+        json!({"graph_id":"core"}),
+        json!({"metadata":{"created_by":"user"}}),
+        json!({}),
+    ] {
+        let (status, _) = call(&h.router, "PATCH", &path, Some(body)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    let (status, _) = call(&h.router, "POST", &format!("{path}/latest"), Some(json!({"version":1}))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = call(&h.router, "PATCH", &path, Some(json!({"description":"operator note"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let stored = h.app.meta.assistant_get(&id).await.unwrap().unwrap();
+    assert_eq!(stored.graph_id, "optional");
+    assert_eq!(stored.metadata.get("created_by"), Some(&json!("system")));
+}
+
+#[tokio::test]
+async fn concurrent_activation_and_default_mutations_preserve_system_default() {
+    let h = in_memory(false).await;
+    let id = quantum_agent_api::state::default_assistant_id("optional");
+    let path = format!("/assistants/{id}");
+    let (enable_result, delete_result) = tokio::join!(
+        enable(&h.router, "optional", true),
+        call(&h.router, "DELETE", &path, None),
+    );
+    assert_eq!(enable_result.0, StatusCode::OK);
+    assert!(matches!(delete_result.0, StatusCode::NOT_FOUND | StatusCode::CONFLICT));
+    let stored = h.app.meta.assistant_get(&id).await.unwrap().unwrap();
+    assert_eq!(stored.metadata.get("created_by"), Some(&json!("system")));
 }

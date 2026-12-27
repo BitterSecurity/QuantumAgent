@@ -1,5 +1,6 @@
 //! Shared server state, its configuration, and the operations several routes use.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use quantum_agent::store::memory::InMemoryStore;
 use serde_json::{Map, Value, json};
 
 use crate::error::{ApiError, ApiResult};
-use crate::meta::{InMemoryMeta, MetaStore};
+use crate::meta::{DefaultAssistantChange, InMemoryMeta, MetaStore};
 use crate::model::{Assistant, now};
 use crate::registry::GraphRegistry;
 use crate::runs::RunManager;
@@ -422,8 +423,9 @@ pub struct AppState {
     pub workers_active: Arc<std::sync::atomic::AtomicUsize>,
     /// This server's own router in process (relative webhooks), set when it serves.
     pub self_call: std::sync::OnceLock<quantum_agent_sdk::LoopbackService>,
-    /// Serializes [`Self::set_graph_active`]. Runtime toggles stay in this process.
-    graph_activation: tokio::sync::Mutex<()>,
+    /// Serializes activation and default-assistant API mutations in this process.
+    /// A multi-instance deployment needs shared activation state and coordination.
+    pub(crate) graph_activation: tokio::sync::Mutex<()>,
 }
 
 /// The state handlers share.
@@ -501,63 +503,89 @@ impl AppState {
         Ok(())
     }
 
-    /// Ensure the deterministic system default assistant of `graph_id` exists.
-    /// An occupied non-system UUID is an error and leaves the graph inactive.
-    async fn ensure_default_assistant(&self, graph_id: &str) -> ApiResult<()> {
-        let id = default_assistant_id(graph_id);
-        let description = self.graph_descriptions.get(graph_id).cloned();
-        if let Some(a) = self.meta.assistant_get(&id).await? {
-            if a.metadata.get("created_by").and_then(Value::as_str) != Some("system")
-                || a.graph_id != graph_id
-            {
-                return Err(ApiError::conflict(format!("Assistant {id} already exists")));
-            }
-            if a.description != description {
-                self.meta
-                    .assistant_update(&id, &mut |a: &mut Assistant| {
-                        a.description = description.clone();
-                        true
-                    })
-                    .await?;
-            }
-            return Ok(());
-        }
-        let mut md = Map::new();
-        md.insert("created_by".into(), json!("system"));
-        let a = new_assistant(
-            id,
-            graph_id.to_string(),
-            json!({}),
-            json!({}),
-            md,
-            graph_id.to_string(),
-            description,
-        );
-        let v = a.current_version();
-        self.meta.assistant_create(a, vec![v]).await?;
-        Ok(())
-    }
-
     /// Enable or disable a known graph after serve. Returns whether the flag changed.
     /// Unknown ids, factory errors, and metadata errors do not return success.
     pub async fn set_graph_active(&self, graph_id: &str, active: bool) -> ApiResult<bool> {
+        Ok(self.set_graphs_active(&[graph_id], active).await?[0])
+    }
+
+    /// Prepare all requested graphs before changing any active state. A failed
+    /// activation leaves every graph at its prior active state.
+    pub async fn set_graphs_active(
+        &self,
+        graph_ids: &[&str],
+        active: bool,
+    ) -> ApiResult<Vec<bool>> {
         let _guard = self.graph_activation.lock().await;
-        if !self.graphs.is_known(graph_id) {
-            return Err(ApiError::not_found(format!("Graph '{graph_id}' not found")));
+        let mut seen = HashSet::new();
+        for graph_id in graph_ids {
+            if !seen.insert(*graph_id) {
+                return Err(ApiError::bad_request(format!("duplicate graph {graph_id}")));
+            }
+            if !self.graphs.is_known(graph_id) {
+                return Err(self.graph_not_found(graph_id));
+            }
         }
-        if self.graphs.is_active(graph_id) == active {
-            return Ok(false);
-        }
+        let changed: Vec<_> = graph_ids
+            .iter()
+            .map(|graph_id| self.graphs.is_active(graph_id) != active)
+            .collect();
         if active {
-            self.graphs
-                .prepare(graph_id)
-                .map_err(|e| ApiError::unprocessable(e.repr()))?;
-            self.ensure_default_assistant(graph_id).await?;
-            self.graphs.set_active(graph_id, true);
-        } else {
-            self.graphs.set_active(graph_id, false);
+            let mut changes = Vec::new();
+            for (graph_id, needs_change) in graph_ids.iter().zip(&changed) {
+                if !needs_change {
+                    continue;
+                }
+                self.graphs.prepare(graph_id).map_err(|error| {
+                    ApiError::internal(format!("graph {graph_id}: {}", error.repr()))
+                })?;
+            }
+            for (graph_id, needs_change) in graph_ids.iter().zip(&changed) {
+                if !needs_change {
+                    continue;
+                }
+                let id = default_assistant_id(graph_id);
+                let description = self.graph_descriptions.get(*graph_id).cloned();
+                if let Some(existing) = self.meta.assistant_get(&id).await? {
+                    if existing.graph_id != *graph_id
+                        || existing.metadata.get("created_by").and_then(Value::as_str)
+                            != Some("system")
+                    {
+                        return Err(ApiError::internal(format!(
+                            "default assistant ID for graph {graph_id} belongs to another record"
+                        )));
+                    }
+                    if existing.description != description {
+                        changes.push(DefaultAssistantChange::SetDescription {
+                            id,
+                            expected_version: existing.version,
+                            expected_created_at: existing.created_at,
+                            description,
+                        });
+                    }
+                } else {
+                    let mut metadata = Map::new();
+                    metadata.insert("created_by".into(), json!("system"));
+                    let assistant = new_assistant(
+                        id,
+                        (*graph_id).into(),
+                        json!({}),
+                        json!({}),
+                        metadata,
+                        (*graph_id).into(),
+                        description,
+                    );
+                    changes.push(DefaultAssistantChange::Create(Box::new(assistant)));
+                }
+            }
+            self.meta.assistant_apply_batch(changes).await?;
         }
-        Ok(true)
+        for (graph_id, needs_change) in graph_ids.iter().zip(&changed) {
+            if *needs_change {
+                self.graphs.set_active(graph_id, active);
+            }
+        }
+        Ok(changed)
     }
 
     /// True when `assistant` is the stored system default of a known inactive graph.
@@ -566,6 +594,12 @@ impl AppState {
             && self.graphs.is_known(&assistant.graph_id)
             && !self.graphs.is_active(&assistant.graph_id)
             && assistant.assistant_id == default_assistant_id(&assistant.graph_id)
+    }
+
+    pub(crate) fn active_system_default_assistant(&self, assistant: &Assistant) -> bool {
+        assistant.assistant_id == default_assistant_id(&assistant.graph_id)
+            && assistant.metadata.get("created_by").and_then(Value::as_str) == Some("system")
+            && self.graphs.is_active(&assistant.graph_id)
     }
 
     /// Default assistant ids of known inactive graphs, for search and count before pagination.
