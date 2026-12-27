@@ -121,3 +121,160 @@ async fn transcript_projects_messages_and_bounds_pages() {
         StatusCode::NOT_FOUND
     );
 }
+
+struct RebindOnRead {
+    inner: quantum_agent::checkpoint::base::Saver,
+    meta: Arc<dyn quantum_agent_api::MetaStore>,
+    replacement: Thread,
+}
+
+impl quantum_agent::checkpoint::base::BaseCheckpointSaver for RebindOnRead {
+    fn messages_tuple(
+        &self,
+        config: CheckpointConfig,
+        channels: Vec<String>,
+    ) -> quantum_agent::checkpoint::value::BoxFut<
+        Result<
+            Option<quantum_agent::checkpoint::base::CheckpointTuple>,
+            quantum_agent::checkpoint::value::Error,
+        >,
+    > {
+        let inner = self.inner.clone();
+        let meta = self.meta.clone();
+        let replacement = self.replacement.clone();
+        Box::pin(async move {
+            meta.thread_put(replacement).await.unwrap();
+            inner.messages_view(channels).get_tuple(&config).await
+        })
+    }
+
+    fn get_tuple(
+        &self,
+        config: CheckpointConfig,
+    ) -> quantum_agent::checkpoint::value::BoxFut<
+        Result<
+            Option<quantum_agent::checkpoint::base::CheckpointTuple>,
+            quantum_agent::checkpoint::value::Error,
+        >,
+    > {
+        let inner = self.inner.clone();
+        Box::pin(async move { inner.get_tuple(&config).await })
+    }
+
+    fn list(
+        &self,
+        config: Option<CheckpointConfig>,
+        filter: Option<serde_json::Map<String, Value>>,
+        before: Option<CheckpointConfig>,
+        limit: Option<usize>,
+    ) -> quantum_agent::checkpoint::value::BoxFut<
+        Result<
+            Vec<quantum_agent::checkpoint::base::CheckpointTuple>,
+            quantum_agent::checkpoint::value::Error,
+        >,
+    > {
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            inner
+                .list_tuples(config.as_ref(), filter.as_ref(), before.as_ref(), limit)
+                .await
+        })
+    }
+
+    fn put(
+        &self,
+        _config: CheckpointConfig,
+        _checkpoint: quantum_agent::checkpoint::base::Checkpoint,
+        _metadata: Value,
+        _new_versions: indexmap::IndexMap<String, Value>,
+    ) -> quantum_agent::checkpoint::value::BoxFut<
+        Result<CheckpointConfig, quantum_agent::checkpoint::value::Error>,
+    > {
+        Box::pin(async {
+            Err(quantum_agent::checkpoint::value::fail(
+                "NotImplementedError",
+                "read-only fixture",
+            ))
+        })
+    }
+
+    fn put_writes(
+        &self,
+        _config: CheckpointConfig,
+        _writes: Vec<(String, Typed)>,
+        _task_id: String,
+        _task_path: String,
+    ) -> quantum_agent::checkpoint::value::BoxFut<Result<(), quantum_agent::checkpoint::value::Error>>
+    {
+        Box::pin(async {
+            Err(quantum_agent::checkpoint::value::fail(
+                "NotImplementedError",
+                "read-only fixture",
+            ))
+        })
+    }
+}
+
+#[tokio::test]
+async fn transcript_rejects_rebinding_during_checkpoint_read() {
+    let mut graph = StateGraph::new([("messages", Channel::LastValue)]);
+    graph
+        .add_node("noop", node_fn(|_, _| async { Ok(Vec::new()) }))
+        .unwrap();
+    graph.add_edge(START, "noop").unwrap();
+    graph.add_edge("noop", END).unwrap();
+    let mut registry = GraphRegistry::new();
+    registry.register(
+        "fixture",
+        Arc::new(graph.compile(CompileOpts::default()).unwrap()),
+    );
+    let mut app = AppState::new(ServerConfig::in_memory(registry)).await;
+    let original = Thread::new(
+        ID.into(),
+        json!({"graph_id":"fixture", "engagement_name":"fixture", "workspace_path":"/synthetic"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    app.meta.thread_put(original.clone()).await.unwrap();
+    let mut checkpoint = empty_checkpoint();
+    checkpoint.channel_values.insert(
+        "messages".into(),
+        Typed::channel(
+            "messages",
+            &CVal::json(json!([{"type":"human", "content":"SENTINEL"}])),
+        ),
+    );
+    checkpoint
+        .channel_versions
+        .insert("messages".into(), json!(1));
+    let versions = checkpoint.channel_versions.clone();
+    app.saver
+        .put_checkpoint(
+            &CheckpointConfig::new(ID, "", None),
+            checkpoint,
+            &json!({}),
+            &versions,
+        )
+        .await
+        .unwrap();
+    let mut replacement = Thread::new(
+        ID.into(),
+        json!({"graph_id":"fixture", "engagement_name":"other", "workspace_path":"/other"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    replacement.created_at = original.created_at;
+    let fixture = RebindOnRead {
+        inner: app.saver.clone(),
+        meta: app.meta.clone(),
+        replacement,
+    };
+    Arc::get_mut(&mut app).unwrap().saver =
+        quantum_agent::checkpoint::base::Saver::from_base(Arc::new(fixture));
+    let router = quantum_agent_api::api::router(app, None);
+    let (status, body) = get(&router, "engagement=fixture&workspace=/synthetic").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(!String::from_utf8_lossy(&body).contains("SENTINEL"));
+}

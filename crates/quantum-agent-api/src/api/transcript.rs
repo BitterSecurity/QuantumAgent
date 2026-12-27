@@ -202,6 +202,14 @@ pub async fn get(
     if body.len() > MAX_PAGE_BYTES {
         return Err(ApiError::internal("transcript page exceeds byte limit"));
     }
+    let current = app.meta.thread_get(&id).await?;
+    if !current.is_some_and(|current| {
+        current.thread_id == thread.thread_id
+            && current.created_at == thread.created_at
+            && current.metadata == thread.metadata
+    }) {
+        return Err(app.thread_missing(&id));
+    }
     Ok((
         [(axum::http::header::CONTENT_TYPE, "application/json")],
         body,
