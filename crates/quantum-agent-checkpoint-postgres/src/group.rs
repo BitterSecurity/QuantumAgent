@@ -356,6 +356,39 @@ mod tests {
         }
     }
 
+    /// A valid late arrival makes another transaction even when the first callers started
+    /// together. This boundary is deterministic here, unlike wall-clock PostgreSQL tests.
+    #[tokio::test(start_paused = true)]
+    async fn a_save_after_the_window_starts_another_batch() {
+        let ms = Duration::from_millis;
+        let g: Group<usize> = Group::new(ms(50), 100, 1, Window::Always);
+        let batches: Mutex<Vec<Vec<usize>>> = Mutex::new(Vec::new());
+        let save = |i: usize| {
+            g.submit(
+                i as u64,
+                i,
+                |ops| {
+                    batches.lock().unwrap().push(ops.iter().map(|op| **op).collect());
+                    async move { ops.iter().map(|_| Ok(())).collect() }
+                },
+                |_| async { Ok(()) },
+            )
+        };
+        let within = async {
+            tokio::time::sleep(ms(20)).await;
+            save(1).await
+        };
+        let late = async {
+            tokio::time::sleep(ms(70)).await;
+            save(2).await
+        };
+        let (first, second, third) = tokio::join!(save(0), within, late);
+        first.unwrap();
+        second.unwrap();
+        third.unwrap();
+        assert_eq!(*batches.lock().unwrap(), vec![vec![0, 1], vec![2]]);
+    }
+
     /// Each caller gets its own result.
     #[tokio::test]
     async fn every_caller_gets_its_own_result() {
