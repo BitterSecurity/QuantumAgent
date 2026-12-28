@@ -174,9 +174,9 @@ async fn assistant_journal_tracks_api_edits_and_refuses_unclassified_sql() {
     drop(direct);
     drop(meta);
     drop(client);
-    // Opt-in local restart check. Only a disposable task-owned PostgreSQL container is
+    // Opt-in local restart and logical restore check. Only a disposable PostgreSQL container is
     // accepted, and the test is run alone when this environment variable is set.
-    if let Ok(container) = std::env::var("LG_PG_JOURNAL_RESTART_CONTAINER") {
+    if let Ok(container) = std::env::var("LG_PG_JOURNAL_DURABILITY_CONTAINER") {
         assert!(container.starts_with("qa-assistant-journal-"));
         let status = std::process::Command::new("docker")
             .args(["restart", &container])
@@ -197,6 +197,20 @@ async fn assistant_journal_tracks_api_edits_and_refuses_unclassified_sql() {
         tokio::time::timeout(std::time::Duration::from_secs(30), ready)
             .await
             .expect("PostgreSQL did not become ready after restart");
+        let dump = format!("/tmp/{schema}.dump");
+        let drop_schema = format!("DROP SCHEMA {schema} CASCADE");
+        for args in [
+            vec!["exec", &container, "pg_dump", "-U", "postgres", "-d", "lgtest", "-Fc", "-n", &schema, "-f", &dump],
+            vec!["exec", &container, "psql", "-U", "postgres", "-d", "lgtest", "-v", "ON_ERROR_STOP=1", "-c", &drop_schema],
+            vec!["exec", &container, "pg_restore", "-U", "postgres", "-d", "lgtest", "--exit-on-error", &dump],
+            vec!["exec", &container, "rm", "-f", &dump],
+        ] {
+            let status = std::process::Command::new("docker")
+                .args(args)
+                .status()
+                .expect("run disposable PostgreSQL backup or restore command");
+            assert!(status.success());
+        }
     }
     let reopened = PgMeta::connect(&uri, 4).await.unwrap();
     reopened.verify_assistant_mutation_journal().await.unwrap();
