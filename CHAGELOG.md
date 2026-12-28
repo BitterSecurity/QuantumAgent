@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Proposed deterministic coverage of the PostgreSQL checkpoint batch-window boundary and a timing-independent integration assertion for grouped, durable saves. No production saver behavior changes ([PR #62](https://github.com/BitterSecurity/QuantumAgent/pull/62)).
+- Proposed deterministic coverage of the PostgreSQL checkpoint batch-window boundary and timing-independent integration checks for concurrent save durability. No production saver behavior changes ([PR #62](https://github.com/BitterSecurity/QuantumAgent/pull/62)).
 
 - Report invalid tool output as `tool-error` before any graph update, with a bounded diagnostic that does not include tool data. Emit `tool-finished` only after output normalization succeeds. Tool execution and graph results are unchanged ([PR #59](https://github.com/BitterSecurity/QuantumAgent/pull/59)).
 
