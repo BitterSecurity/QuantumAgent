@@ -95,12 +95,19 @@ present. The focused Rust integration test passed 2/2 with a real connection:
 one test covered imported duplicate visible versions at absolute ordinals
 0, 5, and 21, seal/readback, API create/update/set-latest/delete, default
 activation, unclassified SQL delete refusal, trigger-disabled live-row loss
-refusal, and reconnect. A follow-up search-path regression was added after
-that first green test and awaits an exact-head rerun. The other test refused activation on a populated historical
-target while retaining its existing assistant. A SQL probe independently
-showed an unclassified INSERT failing and a labelled two-row import advancing
-the state count to two. The budget gate `python3 tools/budgets.py fmt` passed
-at `quantum-agent-api` 21,376/21,379 without a budget increase.
+refusal, a temporary `search_path` lookalike, and reconnect. The other test
+refused activation on a populated historical target while retaining its
+existing assistant. A SQL probe independently showed an unclassified INSERT
+failing and a labelled two-row import advancing the state count to two.
+
+On a separate disposable PostgreSQL 17 container, the focused journal test
+passed after a real server restart and again after a `pg_dump`/`pg_restore`
+of its isolated schema; the normal integration suite passed 2/2. This is a
+logical schema restore, not a whole-volume recovery or installed product
+restart. At the earlier head `7fe2dcb`, the hosted Rust workspace, SDK,
+and both cargo-deny checks all passed. `python3 tools/budgets.py fmt` passed
+with `quantum-agent-api` at 21,407/21,407; the measured 28-line API budget
+increase was for the optional durability test. `git diff --check` passed.
 
 This is framework-only evidence. The Decepticon migration helper does not yet
 enable this journal, label its import, seal it against the seven-file receipt,
