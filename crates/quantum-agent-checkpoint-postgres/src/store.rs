@@ -29,7 +29,7 @@ use quantum_agent_checkpoint::store::base::{
 use quantum_agent_checkpoint::time::iso_from_micros;
 use quantum_agent_checkpoint::value::*;
 
-pub const MIGRATIONS: [&str; 4] = [
+pub const MIGRATIONS: [&str; 5] = [
     "
 CREATE TABLE IF NOT EXISTS store (
     -- 'prefix' represents the doc's 'namespace'
@@ -55,6 +55,58 @@ ADD COLUMN IF NOT EXISTS ttl_minutes INT;
 -- Add indexes for efficient TTL sweeping
 CREATE INDEX IF NOT EXISTS idx_store_expires_at ON store (expires_at)
 WHERE expires_at IS NOT NULL;
+",
+    "
+CREATE TABLE IF NOT EXISTS store_mutation_journal (
+    event_id BIGSERIAL PRIMARY KEY,
+    prefix TEXT NOT NULL,
+    key TEXT NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('INSERT', 'UPDATE', 'DELETE')),
+    cause TEXT NOT NULL CHECK (cause IN ('api_batch', 'ttl_sweep', 'migration_import', 'unclassified')),
+    old_row JSONB,
+    new_row JSONB,
+    changed_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS store_mutation_journal_key_idx
+    ON store_mutation_journal (prefix, key, event_id);
+CREATE OR REPLACE FUNCTION store_journal_snapshot(row_data jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE
+    field TEXT;
+BEGIN
+    IF row_data IS NULL THEN
+        RETURN NULL;
+    END IF;
+    FOREACH field IN ARRAY ARRAY['created_at', 'updated_at', 'expires_at'] LOOP
+        IF row_data ? field AND row_data->field <> 'null'::jsonb THEN
+            row_data := jsonb_set(row_data, ARRAY[field],
+                to_jsonb((extract(epoch FROM (row_data->>field)::timestamptz) * 1000000)::bigint));
+        END IF;
+    END LOOP;
+    RETURN row_data;
+END $$;
+CREATE OR REPLACE FUNCTION record_store_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    cause_name TEXT;
+    before_row JSONB;
+    after_row JSONB;
+    identity_row JSONB;
+BEGIN
+    cause_name := COALESCE(NULLIF(current_setting('quantum.store_mutation_cause', true), ''), 'unclassified');
+    IF TG_OP <> 'INSERT' THEN
+        before_row := store_journal_snapshot(to_jsonb(OLD));
+    END IF;
+    IF TG_OP <> 'DELETE' THEN
+        after_row := store_journal_snapshot(to_jsonb(NEW));
+    END IF;
+    identity_row := COALESCE(after_row, before_row);
+    INSERT INTO store_mutation_journal (prefix, key, action, cause, old_row, new_row)
+    VALUES (identity_row->>'prefix', identity_row->>'key',
+            TG_OP, cause_name, before_row, after_row);
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
+END $$;
 ",
 ];
 
@@ -281,6 +333,7 @@ struct Inner {
     vec: VectorOptions,
     ttl: Option<TtlConfig>,
     omit_expired: AtomicBool,
+    journal_enabled: AtomicBool,
     /// [`PostgresStore::with_value_codec`].
     codec: std::sync::RwLock<Option<Arc<dyn StoreValueCodec>>>,
 }
@@ -349,6 +402,7 @@ impl PostgresStore {
         Ok(PostgresStore {
             inner: Arc::new(Inner { uri: uri.to_string(), closed: AtomicBool::new(false), redialed: StdMutex::new(Vec::new()),
                 conns, budget: None, next: AtomicUsize::new(0), index, vec, ttl, omit_expired: AtomicBool::new(false),
+                journal_enabled: AtomicBool::new(false),
                 codec: Default::default(),
             }),
             rt: tokio::runtime::Handle::current(),
@@ -384,6 +438,7 @@ impl PostgresStore {
             vec,
             ttl,
             omit_expired: AtomicBool::new(false),
+            journal_enabled: AtomicBool::new(false),
             codec: Default::default(),
         });
         // the first now: a database that cannot be reached fails the start, as `connect`
@@ -440,6 +495,14 @@ impl PostgresStore {
             c.batch_execute(sql).await.map_err(pg)?;
             c.execute("INSERT INTO store_migrations (v) VALUES ($1)", &[&(v as i32)]).await.map_err(pg)?;
         }
+        let journal_enabled: bool = c.query_one(
+            "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('store')
+             AND tgname = 'store_mutation_journal_row' AND tgenabled = 'O')", &[],
+        ).await.map_err(pg)?.get(0);
+        self.inner.journal_enabled.store(journal_enabled, Ordering::Release);
+        if journal_enabled && self.inner.index.is_some() {
+            return Err(value_error("vector Store journaling is not supported".to_owned()));
+        }
         let Some(ix) = &self.inner.index else { return Ok(());
         };
         let vec = &self.inner.vec;
@@ -478,6 +541,136 @@ impl PostgresStore {
     /// Delete expired items; the number deleted.
     pub async fn sweep_ttl(&self) -> Result<u64, Error> {
         self.inner.sweep_ttl().await
+    }
+
+    /// Activate Store row journaling before the first Store write. This is deliberately
+    /// opt-in: existing Quantum installations do not pay for copied row history.
+    /// Vector stores need their own provenance and are refused for now.
+    pub async fn enable_mutation_journal(&self) -> Result<(), Error> {
+        if self.inner.index.is_some() {
+            return Err(value_error("vector Store journaling is not supported".to_owned()));
+        }
+        let c = self.inner.conn().await?;
+        c.batch_execute("BEGIN; LOCK TABLE store IN ACCESS EXCLUSIVE MODE")
+            .await.map_err(pg)?;
+        let result = async {
+            let vectors: bool = c.query_one("SELECT to_regclass('store_vectors') IS NOT NULL", &[])
+                .await.map_err(pg)?.get(0);
+            if vectors {
+                return Err(value_error("vector Store journaling is not supported".to_owned()));
+            }
+            let active: bool = c.query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'store'::regclass
+                 AND tgname = 'store_mutation_journal_row' AND tgenabled = 'O')", &[],
+            ).await.map_err(pg)?.get(0);
+            if active {
+                return Ok(());
+            }
+            let rows: i64 = c.query_one("SELECT count(*) FROM store", &[]).await.map_err(pg)?.get(0);
+            let events: i64 = c.query_one("SELECT count(*) FROM store_mutation_journal", &[]).await.map_err(pg)?.get(0);
+            if rows != 0 || events != 0 {
+                return Err(value_error("Store journal requires an empty target".to_owned()));
+            }
+            c.batch_execute(
+                "CREATE OR REPLACE TRIGGER store_mutation_journal_row
+                 AFTER INSERT OR UPDATE OR DELETE ON store
+                 FOR EACH ROW EXECUTE FUNCTION record_store_mutation()",
+            ).await.map_err(pg)?;
+            Ok(())
+        }.await;
+        match result {
+            Ok(()) => {
+                c.batch_execute("COMMIT").await.map_err(pg)?;
+                self.inner.journal_enabled.store(true, Ordering::Release);
+                Ok(())
+            }
+            Err(error) => {
+                let _ = c.batch_execute("ROLLBACK").await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Check a fully journaled store in one stopped-runtime PostgreSQL snapshot.
+    /// Existing rows written before this schema was installed have no provenance and fail.
+    /// This does not detect replacement of the whole database with an older consistent copy.
+    pub async fn verify_mutation_journal(&self) -> Result<(), Error> {
+        let (mut client, connection) = {
+            #[cfg(feature = "tls")]
+            {
+                crate::tls::connect(&self.inner.uri).await
+            }
+            #[cfg(not(feature = "tls"))]
+            {
+                tokio_postgres::connect(&self.inner.uri, NoTls).await
+            }
+        }
+        .map_err(pg)?;
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let tx = client.transaction().await.map_err(pg)?;
+        tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .await
+            .map_err(pg)?;
+        let active: bool = tx.query_one(
+            "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'store'::regclass
+             AND tgname = 'store_mutation_journal_row' AND tgenabled = 'O')", &[],
+        ).await.map_err(pg)?.get(0);
+        if !active {
+            return Err(value_error("Store mutation journal is not enabled".to_owned()));
+        }
+        let vectors: bool = tx.query_one("SELECT to_regclass('store_vectors') IS NOT NULL", &[])
+            .await.map_err(pg)?.get(0);
+        if vectors {
+            return Err(value_error("vector Store journaling is not supported".to_owned()));
+        }
+        let unclassified: i64 = tx
+            .query_one(
+                "SELECT count(*) FROM store_mutation_journal WHERE cause = 'unclassified'",
+                &[],
+            )
+            .await
+            .map_err(pg)?
+            .get(0);
+        if unclassified != 0 {
+            return Err(value_error(
+                "store mutation journal has unclassified writes".to_owned(),
+            ));
+        }
+        let broken_history: i64 = tx.query_one(
+            "WITH history AS (
+                SELECT old_row, LAG(new_row) OVER (PARTITION BY prefix, key ORDER BY event_id) AS previous,
+                       ROW_NUMBER() OVER (PARTITION BY prefix, key ORDER BY event_id) AS ordinal
+                FROM store_mutation_journal
+             )
+             SELECT count(*) FROM history WHERE (ordinal = 1 AND old_row IS NOT NULL)
+                 OR (ordinal > 1 AND old_row IS DISTINCT FROM previous)", &[],
+        ).await.map_err(pg)?.get(0);
+        if broken_history != 0 {
+            return Err(value_error(
+                "store mutation journal history is discontinuous".to_owned(),
+            ));
+        }
+        let store_mismatch: i64 = tx
+            .query_one(
+                "WITH latest AS (
+                SELECT DISTINCT ON (prefix, key) prefix, key, new_row
+                FROM store_mutation_journal
+                ORDER BY prefix, key, event_id DESC
+             )
+             SELECT count(*) FROM latest j FULL JOIN store s USING (prefix, key)
+             WHERE j.new_row IS DISTINCT FROM
+                 CASE WHEN s.prefix IS NULL THEN NULL ELSE store_journal_snapshot(to_jsonb(s)) END",
+                &[],
+            )
+            .await
+            .map_err(pg)?
+            .get(0);
+        if store_mismatch != 0 {
+            return Err(value_error("live store differs from mutation journal".to_owned()));
+        }
+        tx.commit().await.map_err(pg)
     }
 
     /// Sweep expired items every `interval_minutes` (else the TTL config's
@@ -541,6 +734,7 @@ impl PostgresStore {
             validate_op(op)?;
         }
         let inner = &*self.inner;
+        let journal_enabled = inner.journal_enabled.load(Ordering::Acquire);
         let n = ops.len();
         let omit = inner.omit_expired.load(Ordering::Relaxed);
         let mut gets: Vec<(usize, Vec<String>, String, bool)> = Vec::new();
@@ -548,11 +742,17 @@ impl PostgresStore {
         let mut lists: Vec<ListOp> = Vec::new();
         let mut puts: Puts = IndexMap::new();
         let mut any_put = false;
+        let mut any_refresh = false;
         for (idx, op) in ops.into_iter().enumerate() {
             match op {
-                Op::Get { namespace, key, refresh_ttl } => gets.push((idx, namespace, key, refresh_ttl)),
-                Op::Search { namespace_prefix, filter, limit, offset, query, refresh_ttl } =>
-                    searches.push(inner.plan_search(idx, &namespace_prefix, filter.as_ref(), limit, offset, query, refresh_ttl, omit)?),
+                Op::Get { namespace, key, refresh_ttl } => {
+                    any_refresh |= refresh_ttl;
+                    gets.push((idx, namespace, key, refresh_ttl));
+                }
+                Op::Search { namespace_prefix, filter, limit, offset, query, refresh_ttl } => {
+                    any_refresh |= refresh_ttl;
+                    searches.push(inner.plan_search(idx, &namespace_prefix, filter.as_ref(), limit, offset, query, refresh_ttl, omit)?);
+                }
                 Op::ListNamespaces { match_conditions, max_depth, limit, offset } =>
                     lists.push((idx, match_conditions, max_depth, limit, offset)),
                 Op::Put { namespace, key, value, index, ttl } => {
@@ -583,19 +783,27 @@ impl PostgresStore {
                 }
             }
         }
-        let lone_read = n == 1 && !any_put;
+        let lone_read = n == 1 && !any_put && (!journal_enabled || !any_refresh);
         let c = inner.conn().await?;
         let mut results: Vec<OpResult> = (0..n).map(|_| OpResult::None).collect();
         if gets.is_empty() && searches.is_empty() && lists.is_empty() {
             // puts only (nothing read): one round trip, as upstream's pipeline
-            pipelined_puts(&c, puts, vector_rows).await?;
+            pipelined_puts(&c, puts, vector_rows, journal_enabled).await?;
             return Ok(results);
         }
         let out = if lone_read {
             inner.run(&c, &mut results, gets, searches, query_vecs, lists, puts, vector_rows, omit).await
         } else {
             // BEGIN goes out with the batch's first statement (pipelined on the connection)
-            let (begin, out) = tokio::join!(c.batch_execute("BEGIN"), inner.run(&c, &mut results, gets, searches, query_vecs, lists, puts, vector_rows, omit));
+            let begin_sql = if journal_enabled {
+                "BEGIN; SET LOCAL quantum.store_mutation_cause = 'api_batch'"
+            } else {
+                "BEGIN"
+            };
+            let (begin, out) = tokio::join!(
+                c.batch_execute(begin_sql),
+                inner.run(&c, &mut results, gets, searches, query_vecs, lists, puts, vector_rows, omit),
+            );
             begin.map_err(pg).and(out)
         };
         if !lone_read {
@@ -733,9 +941,29 @@ impl Inner {
             }
         }
         .map_err(pg)?;
+        let driver = crate::budget::spawn_counted(conn, permit);
+        if self.journal_enabled.load(Ordering::Acquire) {
+            let active = client.query_one(
+                "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('store')
+                 AND tgname = 'store_mutation_journal_row' AND tgenabled = 'O')", &[],
+            ).await;
+            match active {
+                Ok(row) if row.get::<_, bool>(0) => {}
+                Ok(_) => {
+                    driver.abort();
+                    let _ = driver.await;
+                    return Err(value_error("Store mutation journal trigger is missing after reconnect".to_owned()));
+                }
+                Err(error) => {
+                    driver.abort();
+                    let _ = driver.await;
+                    return Err(pg(error));
+                }
+            }
+        }
         let mut r = self.redialed.lock().unwrap_or_else(|p| p.into_inner());
         r.retain(|h| !h.is_finished());
-        r.push(crate::budget::spawn_counted(conn, permit));
+        r.push(driver);
         drop(r);
         g.c = Some(client);
         g.forget_statements();
@@ -744,15 +972,34 @@ impl Inner {
 
     async fn sweep_ttl(&self) -> Result<u64, Error> {
         let c = self.conn().await?;
-        c.execute(
-            "
+        if !self.journal_enabled.load(Ordering::Acquire) {
+            return c.execute(
+                "DELETE FROM store WHERE expires_at IS NOT NULL AND expires_at < NOW()",
+                &[],
+            ).await.map_err(pg);
+        }
+        c.batch_execute("BEGIN; SET LOCAL quantum.store_mutation_cause = 'ttl_sweep'")
+            .await
+            .map_err(pg)?;
+        let result = c
+            .execute(
+                "
                 DELETE FROM store
                 WHERE expires_at IS NOT NULL AND expires_at < NOW()
                 ",
-            &[],
-        )
-        .await
-        .map_err(pg)
+                &[],
+            )
+            .await;
+        match result {
+            Ok(deleted) => {
+                c.batch_execute("COMMIT").await.map_err(pg)?;
+                Ok(deleted)
+            }
+            Err(error) => {
+                let _ = c.batch_execute("ROLLBACK").await;
+                Err(pg(error))
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1223,15 +1470,14 @@ async fn apply_puts(c: &PgConn, puts: Puts, vector_rows: Vec<(String, String, St
     Ok(())
 }
 
-/// A batch of puts only, as upstream's pipeline sends it: `BEGIN`, the put statements and
-/// `COMMIT` go out together and come back in one round trip (upstream: psycopg pipeline, one
-/// implicit transaction ended by its Sync). Nothing depends on an earlier statement's result, so
-/// nothing waits between them. The upsert and its vector rows go as one statement; a lone
-/// statement goes out alone (its own transaction). A failed
+/// A batch of puts only uses the upstream pipeline. With the journal enabled,
+/// `BEGIN`, the local cause, the put statements and `COMMIT` go out in one flight.
+/// Without it, a lone statement keeps its original autocommit path. The upsert
+/// and its vector rows go as one statement. A failed
 /// statement aborts the transaction, the statements after it fail with it, and the server answers `COMMIT` with a rollback: the first error is the
 /// batch's, and nothing of the batch is kept (as upstream, and as [`apply_puts`] with its
 /// explicit `ROLLBACK`).
-async fn pipelined_puts(c: &PgConn, puts: Puts, vector_rows: Vec<(String, String, String, Vec<f32>)>) -> Result<(), Error> {
+async fn pipelined_puts(c: &PgConn, puts: Puts, vector_rows: Vec<(String, String, String, Vec<f32>)>, journal_enabled: bool) -> Result<(), Error> {
     use futures::future::{MaybeDone, maybe_done};
     use std::future::Future;
     use std::pin::Pin;
@@ -1250,9 +1496,7 @@ async fn pipelined_puts(c: &PgConn, puts: Puts, vector_rows: Vec<(String, String
             planned.push((numbered(&sql), p));
         }
     }
-    if let [(sql, p)] = &planned[..] {
-        // one statement is its own transaction (autocommit): atomic and durable alike, without
-        // the BEGIN/COMMIT replies (each its own server flush and client wakeup)
+    if !journal_enabled && let [(sql, p)] = &planned[..] {
         return c.cx(sql, &refs(p)).await.map(|_| ()).map_err(pg);
     }
     // prepared first (cached after a statement's first use): a statement still to prepare would
@@ -1262,8 +1506,11 @@ async fn pipelined_puts(c: &PgConn, puts: Puts, vector_rows: Vec<(String, String
         prepared.push((c.stmt(sql).await.map_err(pg)?, refs(p)));
     }
     let client: &Client = &c;
-    let mut steps: Vec<MaybeDone<Step<'_>>> = Vec::with_capacity(prepared.len() + 2);
+    let mut steps: Vec<MaybeDone<Step<'_>>> = Vec::with_capacity(prepared.len() + 3);
     steps.push(maybe_done(Box::pin(client.batch_execute("BEGIN"))));
+    if journal_enabled {
+        steps.push(maybe_done(Box::pin(client.batch_execute("SET LOCAL quantum.store_mutation_cause = 'api_batch'"))));
+    }
     for (st, p) in &prepared {
         steps.push(maybe_done(Box::pin(async move { client.execute(st, p).await.map(|_| ()) })));
     }
@@ -1549,6 +1796,204 @@ mod tests {
 
     /// The tests below share one database (they recreate its tables): one at a time.
     static PG: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Run with a dedicated disposable PostgreSQL database in `LG_STORE_PG_URI`.
+    #[tokio::test]
+    async fn mutation_journal_tracks_api_ttl_rollback_and_restart() {
+        let Ok(uri) = std::env::var("LG_STORE_PG_URI") else {
+            eprintln!("LG_STORE_PG_URI not set: skipped");
+            return;
+        };
+        let _one = PG.lock().await;
+        let s = PostgresStore::connect(&uri, 1, None, VectorOptions::default(), None).await.unwrap();
+        let c = s.inner.conn().await.unwrap();
+        c.batch_execute(
+            "DROP TABLE IF EXISTS store_vectors, store, store_mutation_journal, store_migrations, vector_migrations CASCADE",
+        ).await.unwrap();
+        drop(c);
+        s.setup(None).await.unwrap();
+        assert!(s.verify_mutation_journal().await.is_err());
+        s.enable_mutation_journal().await.unwrap();
+        s.verify_mutation_journal().await.unwrap();
+        let c = s.inner.conn().await.unwrap();
+        c.batch_execute(
+            "BEGIN; SET LOCAL quantum.store_mutation_cause = 'migration_import';
+             INSERT INTO store (prefix, key, value) VALUES ('audit', 'imported', '{\"value\":\"old\"}'::jsonb);
+             COMMIT",
+        ).await.unwrap();
+        c.batch_execute("SET TIME ZONE 'Asia/Seoul'").await.unwrap();
+        let same_in_another_zone: bool = c.query_one(
+            "SELECT store_journal_snapshot(to_jsonb(s)) = j.new_row
+             FROM store s JOIN store_mutation_journal j USING (prefix, key)
+             WHERE s.prefix='audit' AND s.key='imported'", &[],
+        ).await.unwrap().get(0);
+        assert!(same_in_another_zone);
+        drop(c);
+        s.verify_mutation_journal().await.unwrap();
+        let put = |key: &str, value: Option<&str>, ttl: Option<f64>| Op::Put {
+            namespace: ns(&["audit"]),
+            key: key.into(),
+            value: value.map(|v| serde_json::json!({"value": v}).as_object().cloned().unwrap()),
+            index: IndexSpec::Default,
+            ttl,
+        };
+        s.batch(vec![put("one", Some("first"), Some(10.0))]).await.unwrap();
+        s.verify_mutation_journal().await.unwrap();
+        s.batch(vec![Op::Get { namespace: ns(&["audit"]), key: "one".into(), refresh_ttl: true }]).await.unwrap();
+        s.verify_mutation_journal().await.unwrap();
+        s.batch(vec![put("one", None, None)]).await.unwrap();
+        s.verify_mutation_journal().await.unwrap();
+        s.batch(vec![put("imported", None, None)]).await.unwrap();
+        s.verify_mutation_journal().await.unwrap();
+        s.batch(vec![put("expired", Some("remove"), Some(-1.0))]).await.unwrap();
+        assert_eq!(s.sweep_ttl().await.unwrap(), 1);
+        s.verify_mutation_journal().await.unwrap();
+        let c = s.inner.conn().await.unwrap();
+        let rows = c.query(
+            "SELECT action, cause FROM store_mutation_journal ORDER BY event_id", &[],
+        ).await.unwrap();
+        let observed: Vec<(String, String)> = rows.iter().map(|row| (row.get(0), row.get(1))).collect();
+        assert_eq!(observed, vec![
+            ("INSERT".into(), "migration_import".into()),
+            ("INSERT".into(), "api_batch".into()),
+            ("UPDATE".into(), "api_batch".into()),
+            ("DELETE".into(), "api_batch".into()),
+            ("DELETE".into(), "api_batch".into()),
+            ("INSERT".into(), "api_batch".into()),
+            ("DELETE".into(), "ttl_sweep".into()),
+        ]);
+        c.batch_execute(
+            "BEGIN; SET LOCAL quantum.store_mutation_cause = 'api_batch';
+             INSERT INTO store (prefix, key, value) VALUES ('audit', 'rolled-back', '{}'::jsonb);
+             ROLLBACK",
+        ).await.unwrap();
+        let count: i64 = c.query_one("SELECT count(*) FROM store_mutation_journal", &[]).await.unwrap().get(0);
+        assert_eq!(count, 7);
+        let (mut lost_client, lost_connection) = tokio_postgres::connect(&uri, tokio_postgres::NoTls).await.unwrap();
+        let driver = tokio::spawn(async move { let _ = lost_connection.await; });
+        let pending = lost_client.transaction().await.unwrap();
+        pending.batch_execute(
+            "SET LOCAL quantum.store_mutation_cause = 'api_batch';
+             INSERT INTO store (prefix, key, value) VALUES ('audit', 'crashed', '{}'::jsonb)",
+        ).await.unwrap();
+        driver.abort();
+        drop(pending);
+        drop(lost_client);
+        let count_after_disconnect: i64 = c.query_one("SELECT count(*) FROM store_mutation_journal", &[]).await.unwrap().get(0);
+        assert_eq!(count_after_disconnect, 7);
+        let crashed_row: i64 = c.query_one("SELECT count(*) FROM store WHERE key='crashed'", &[]).await.unwrap().get(0);
+        assert_eq!(crashed_row, 0);
+        drop(c);
+        drop(s);
+        let reopened = PostgresStore::connect(&uri, 1, None, VectorOptions::default(), None).await.unwrap();
+        reopened.setup(None).await.unwrap();
+        reopened.enable_mutation_journal().await.unwrap();
+        reopened.verify_mutation_journal().await.unwrap();
+        let c = reopened.inner.conn().await.unwrap();
+        c.batch_execute(
+            "CREATE TEMP TABLE removed_event AS
+                 SELECT * FROM store_mutation_journal WHERE event_id = (SELECT max(event_id) FROM store_mutation_journal);
+             DELETE FROM store_mutation_journal WHERE event_id = (SELECT event_id FROM removed_event)",
+        ).await.unwrap();
+        assert!(reopened.verify_mutation_journal().await.unwrap_err().repr().contains("live store"));
+        c.batch_execute("INSERT INTO store_mutation_journal SELECT * FROM removed_event").await.unwrap();
+        reopened.verify_mutation_journal().await.unwrap();
+        if std::env::var_os("LG_STORE_JOURNAL_SEED_ONLY").is_some() {
+            drop(c);
+            reopened.batch(vec![put("retained", Some("after-restart"), None)]).await.unwrap();
+            reopened.verify_mutation_journal().await.unwrap();
+            return;
+        }
+        c.batch_execute("INSERT INTO store (prefix, key, value) VALUES ('audit', 'outside', '{}'::jsonb)").await.unwrap();
+        drop(c);
+        let error = reopened.verify_mutation_journal().await.unwrap_err();
+        assert!(error.repr().contains("unclassified"), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn mutation_journal_reads_retained_item_after_server_restart() {
+        let Ok(uri) = std::env::var("LG_STORE_JOURNAL_RESTART_URI") else {
+            eprintln!("LG_STORE_JOURNAL_RESTART_URI not set: skipped");
+            return;
+        };
+        let s = PostgresStore::connect(&uri, 1, None, VectorOptions::default(), None).await.unwrap();
+        s.setup(None).await.unwrap();
+        s.verify_mutation_journal().await.unwrap();
+        let result = s.batch(vec![Op::Get {
+            namespace: ns(&["audit"]), key: "retained".into(), refresh_ttl: false,
+        }]).await.unwrap();
+        let OpResult::Item(Some(item)) = &result[0] else { panic!("retained Item missing after restart") };
+        assert_eq!(item.value["value"], "after-restart");
+    }
+
+    #[tokio::test]
+    async fn mutation_journal_redial_refuses_missing_trigger() {
+        let Ok(uri) = std::env::var("LG_STORE_PG_URI") else {
+            eprintln!("LG_STORE_PG_URI not set: skipped");
+            return;
+        };
+        let _one = PG.lock().await;
+        let s = PostgresStore::connect(&uri, 1, None, VectorOptions::default(), None).await.unwrap();
+        let c = s.inner.conn().await.unwrap();
+        c.batch_execute(
+            "DROP TABLE IF EXISTS store_vectors, store, store_mutation_journal, store_migrations, vector_migrations CASCADE",
+        ).await.unwrap();
+        drop(c);
+        s.setup(None).await.unwrap();
+        s.enable_mutation_journal().await.unwrap();
+        let mut c = s.inner.conn().await.unwrap();
+        c.batch_execute("ALTER TABLE store DISABLE TRIGGER store_mutation_journal_row").await.unwrap();
+        c.c = None;
+        drop(c);
+        let error = s.batch(vec![Op::Put {
+            namespace: ns(&["audit"]), key: "blocked".into(),
+            value: Some(serde_json::Map::new()), index: IndexSpec::Default, ttl: None,
+        }]).await.unwrap_err();
+        assert!(error.repr().contains("trigger is missing"), "{error:?}");
+        let (client, connection) = tokio_postgres::connect(&uri, tokio_postgres::NoTls).await.unwrap();
+        tokio::spawn(async move { let _ = connection.await; });
+        let rows: i64 = client.query_one("SELECT count(*) FROM store", &[]).await.unwrap().get(0);
+        assert_eq!(rows, 0);
+    }
+
+    /// No existing Item or vector may be treated as if it had a complete journal.
+    #[tokio::test]
+    async fn mutation_journal_enable_refuses_untracked_rows_and_vectors() {
+        let Ok(uri) = std::env::var("LG_STORE_PG_URI") else {
+            eprintln!("LG_STORE_PG_URI not set: skipped");
+            return;
+        };
+        let _one = PG.lock().await;
+        let s = PostgresStore::connect(&uri, 1, None, VectorOptions::default(), None).await.unwrap();
+        let c = s.inner.conn().await.unwrap();
+        c.batch_execute(
+            "DROP TABLE IF EXISTS store_vectors, store, store_mutation_journal, store_migrations, vector_migrations CASCADE",
+        ).await.unwrap();
+        drop(c);
+        s.setup(None).await.unwrap();
+        let c = s.inner.conn().await.unwrap();
+        c.batch_execute("CREATE TABLE store_vectors (placeholder integer)").await.unwrap();
+        drop(c);
+        assert!(s.enable_mutation_journal().await.unwrap_err().repr().contains("vector"));
+        let c = s.inner.conn().await.unwrap();
+        c.batch_execute("DROP TABLE store_vectors").await.unwrap();
+        drop(c);
+        s.batch(vec![Op::Put {
+            namespace: ns(&["old"]), key: "item".into(),
+            value: Some(serde_json::Map::new()), index: IndexSpec::Default, ttl: None,
+        }]).await.unwrap();
+        assert!(s.enable_mutation_journal().await.unwrap_err().repr().contains("empty target"));
+        let c = s.inner.conn().await.unwrap();
+        let count: i64 = c.query_one("SELECT count(*) FROM store WHERE prefix='old' AND key='item'", &[]).await.unwrap().get(0);
+        assert_eq!(count, 1);
+        let enabled: bool = c.query_one(
+            "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'store'::regclass
+             AND tgname = 'store_mutation_journal_row')", &[],
+        ).await.unwrap().get(0);
+        assert!(!enabled);
+        let events: i64 = c.query_one("SELECT count(*) FROM store_mutation_journal", &[]).await.unwrap().get(0);
+        assert_eq!(events, 0);
+    }
 
     /// Needs a pgvector database: set `LG_STORE_PG_URI`, otherwise skipped.
     #[tokio::test]
