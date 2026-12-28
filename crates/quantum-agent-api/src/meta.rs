@@ -360,6 +360,11 @@ pub trait MetaStore: Send + Sync {
     }
     /// Runs still pending or running (recovery after a restart).
     async fn run_list_active(&self) -> DbResult<Vec<Run>>;
+    /// Exact count of all runs, including terminal runs whose threads are gone.
+    /// Dev-state import refuses a target when this cannot be proved.
+    async fn run_count(&self) -> DbResult<usize> {
+        Err(DbError::new("backend cannot prove the run store is empty", false))
+    }
     /// An assistant's runs still pending or running, on threads that exist (as the reference
     /// finds them to cancel when the assistant is deleted).
     async fn assistant_runs_in_flight(&self, assistant_id: &str) -> DbResult<Vec<Run>> {
@@ -1011,6 +1016,10 @@ impl MetaStore for InMemoryMeta {
 
     async fn run_list_active(&self) -> DbResult<Vec<Run>> {
         Ok(self.runs.lock().unwrap().all.values().filter(|r| r.status.is_active()).cloned().collect())
+    }
+
+    async fn run_count(&self) -> DbResult<usize> {
+        Ok(self.runs.lock().unwrap().all.len())
     }
 
     async fn cron_get(&self, id: &str) -> DbResult<Option<Cron>> {

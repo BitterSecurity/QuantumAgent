@@ -188,7 +188,7 @@ pub async fn import(v: &Value, meta: &dyn MetaStore, saver: Option<&Saver>, stor
         return Err(invalid("import", "PostgreSQL restore is unsupported; use a database backup with absolute version ordinals"));
     }
     if !meta.assistant_list().await?.is_empty() || !meta.thread_ids().await?.is_empty()
-        || !meta.cron_list().await?.is_empty() || !meta.run_list_active().await?.is_empty()
+        || !meta.cron_list().await?.is_empty() || meta.run_count().await? != 0
     {
         return Err(invalid("import", "target is not empty"));
     }
@@ -364,6 +364,7 @@ impl Persister {
 mod tests {
     use super::*;
     use crate::meta::{InMemoryMeta, MetaStore, SetLatest};
+    use crate::model::{Run, RunStatus};
     use axum::body::Body;
     use axum::http::Request;
     use http_body_util::BodyExt;
@@ -519,6 +520,27 @@ mod tests {
         let error = import(&state, &target, None, None).await.unwrap_err();
         assert!(error.to_string().contains("target is not empty"), "{error}");
         assert_eq!(target.assistant_get(&id).await.unwrap().unwrap().name, "existing");
+    }
+
+    #[tokio::test]
+    async fn terminal_orphan_run_makes_memory_target_nonempty() {
+        let target = InMemoryMeta::default();
+        let id = uuid::Uuid::new_v4().to_string();
+        let run = Run {
+            run_id: id.clone(), thread_id: "deleted-thread".into(), assistant_id: "deleted-assistant".into(),
+            metadata: Map::new(), status: RunStatus::Success, kwargs: json!({}),
+            multitask_strategy: "reject".into(), created_at: "2026-12-28T00:00:00Z".into(),
+            updated_at: "2026-12-28T00:00:00Z".into(), cancel_reason: None, cancel_action: None,
+            attempt: 1, drains: 0, resume: false,
+        };
+        target.run_put(run).await.unwrap();
+        assert!(target.assistant_list().await.unwrap().is_empty());
+        assert!(target.thread_ids().await.unwrap().is_empty());
+        assert!(target.run_list_active().await.unwrap().is_empty());
+        let state = json!({"assistants": [], "threads": [], "runs": [], "crons": [], "checkpoints": [], "store": []});
+        let error = import(&state, &target, None, None).await.unwrap_err();
+        assert!(error.to_string().contains("target is not empty"), "{error}");
+        assert!(target.run_get(&id).await.unwrap().is_some());
     }
 
     #[tokio::test]
