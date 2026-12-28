@@ -247,17 +247,17 @@ pub async fn import(v: &Value, meta: &dyn MetaStore, saver: Option<&Saver>, stor
                 .ok_or_else(|| invalid(&format!("{path}.checkpoint.channel_values"), "expected object"))?;
             let mut channel_values = indexmap::IndexMap::new();
             for (name, value) in values {
-                channel_values.insert(name.clone(), typed_from(&value).ok_or_else(|| invalid(&format!("{path}.checkpoint.channel_values.{name}"), "invalid typed value"))?);
+                channel_values.insert(name.clone(), typed_from(value).ok_or_else(|| invalid(&format!("{path}.checkpoint.channel_values.{name}"), "invalid typed value"))?);
             }
             let checkpoint = Checkpoint {
-                v: field(&ck, "v", &path)?,
-                id: field(&ck, "id", &path)?,
-                ts: field(&ck, "ts", &path)?,
+                v: field(ck, "v", &path)?,
+                id: field(ck, "id", &path)?,
+                ts: field(ck, "ts", &path)?,
                 channel_values,
-                channel_versions: field(&ck, "channel_versions", &path)?,
-                versions_seen: field(&ck, "versions_seen", &path)?,
-                updated_channels: field(&ck, "updated_channels", &path)?,
-                extra: field(&ck, "extra", &path)?,
+                channel_versions: field(ck, "channel_versions", &path)?,
+                versions_seen: field(ck, "versions_seen", &path)?,
+                updated_channels: field(ck, "updated_channels", &path)?,
+                extra: field(ck, "extra", &path)?,
             };
             let writes: Vec<Value> = field(row, "writes", &path)?;
             let mut by_task: indexmap::IndexMap<String, Vec<(String, Typed)>> = indexmap::IndexMap::new();
