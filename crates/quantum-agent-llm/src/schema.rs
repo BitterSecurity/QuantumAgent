@@ -389,6 +389,20 @@ mod tests {
     }
 
     #[test]
+    fn validation_diagnostic_keeps_shape_without_input_values() {
+        let schema = json!({"title": "Safe", "type": "object", "properties": {
+            "count": {"type": "integer"},
+            "mode": {"enum": ["private-allowed-value"]}
+        }});
+        let errors = validate(&schema, &json!({"count": "private-input-value", "mode": "wrong"})).unwrap_err();
+        let diagnostic = format_validation_error("Safe", &errors);
+        assert!(diagnostic.contains("count") && diagnostic.contains("int_parsing"));
+        assert!(diagnostic.contains("mode") && diagnostic.contains("enum"));
+        assert!(!diagnostic.contains("private-input-value"));
+        assert!(!diagnostic.contains("private-allowed-value"));
+    }
+
+    #[test]
     fn checks_numeric_bounds_like_pydantic() {
         // `max_count: int | None = Field(default=None, gt=0)` (deepagents' GrepSchema)
         let s = json!({"title": "GrepSchema", "type": "object", "properties": {
