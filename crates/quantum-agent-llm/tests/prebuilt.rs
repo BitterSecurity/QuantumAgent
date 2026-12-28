@@ -7,10 +7,10 @@ use quantum_agent::errors::fail;
 use quantum_agent::graph::{PathMap, SubCheckpointer};
 use quantum_agent::prelude::*;
 use quantum_agent::stream::{self, StreamCfg};
-use quantum_agent::types::StreamPart;
+use quantum_agent::types::{Command, StreamPart};
 use quantum_agent_llm::chat_model::{ChatModel, ModelRequest, ScriptedChatModel};
 use quantum_agent_llm::messages::ToolCall;
-use quantum_agent_llm::tool::{ToolRef, tool_fn};
+use quantum_agent_llm::tool::{ToolOutput, ToolRef, tool_fn};
 use quantum_agent_llm::tool_node::HandleToolErrors;
 use quantum_agent_llm::*;
 use react_graph::react_graph;
@@ -57,6 +57,39 @@ async fn tool_errors_become_messages_when_handled() {
     assert_eq!(msgs[2]["content"], "Error: ValueError('bad')\n Please fix your mistakes.");
     assert_eq!(msgs[2]["status"], "error");
     assert_eq!(msgs[3]["content"], "Error: nope is not a valid tool, try one of [fail].");
+}
+
+#[tokio::test]
+async fn invalid_tool_command_never_streams_a_finished_result() {
+    let invalid = tool_fn(
+        "invalid_command",
+        "",
+        json!({"type": "object", "properties": {}}),
+        |_args, _runtime| async move {
+            Ok::<_, Fail>(ToolOutput::Command(Command::new(
+                vec![("other".into(), CVal::json(json!(1)))],
+                vec![],
+            )))
+        },
+    )
+    .into_ref();
+    let model = Arc::new(ScriptedChatModel::new(vec![
+        vec![ToolCall::new("invalid_command", json!({}), "bad-1")],
+        vec![],
+    ]));
+    let node = ToolNode::new(vec![invalid]).with_handle_tool_errors(HandleToolErrors::All(true));
+    let graph = react_graph(model, node, None, CompileOpts::default());
+    let (out, events) = run(&graph, hi(), StreamCfg::new(&[StreamMode::Values, StreamMode::Tools])).await;
+
+    assert_eq!(out["messages"][2]["status"], "error");
+    let lifecycle: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Tools(data) if data["tool_call_id"] == "bad-1" => data["event"].as_str(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lifecycle, ["tool-started", "tool-error"]);
 }
 
 #[tokio::test]
