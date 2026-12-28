@@ -16,6 +16,10 @@ installation without the trigger, the Store keeps its previous single-write
 and TTL paths. `setup` detects an existing trigger when a process reconnects.
 An already enabled Store checks that trigger again before a closed connection
 is reopened, and refuses a write if it disappeared.
+An instance that ran `setup` before another instance activated the journal
+still has its old fast-path setting. Once the trigger is active, that stale
+instance's unlabelled API or TTL write fails in the database transaction.
+Restart all Store instances after activation to make their API writes usable.
 
 The trigger writes the complete old and new Store rows in the transaction
 that changes the Item. It records a deletion as a tombstone. Timestamps are
@@ -25,6 +29,8 @@ zones compare the same instant. Quantum Store batches label changes
 must set `SET LOCAL quantum.store_mutation_cause = 'migration_import'` inside
 its own Item insert transaction. A direct SQL write without a cause is
 `unclassified`.
+The trigger refuses an unclassified write before it commits. Verification
+also rejects an unclassified event already present in a journal.
 
 Call `verify_mutation_journal` while the Store is stopped. It reads one
 repeatable PostgreSQL snapshot. It fails if the trigger is disabled, an event
@@ -60,6 +66,9 @@ disconnect during a transaction, a removed final event, and an unclassified
 SQL write. It checked that a removed event fails verification and that
 restoring the event passes. The second refused journal activation when an
 untracked Item or vector table existed, without changing the Item.
+The first test also kept a Store instance that completed `setup` before
+activation: its API put and TTL sweep both failed without adding live rows or
+journal events; the active instance's sweep then succeeded.
 
 The final source also refused a Store write after the test disabled the
 journal trigger and forced a connection redial. The target retained zero
