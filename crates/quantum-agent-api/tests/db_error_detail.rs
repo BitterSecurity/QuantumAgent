@@ -562,6 +562,8 @@ async fn only_version_operations_touch_assistant_versions() {
             ("DELETE", "/assistants/<assistant>", n.clone(), W(v), 500, r#"{"detail":"failed to delete assistant <assistant>"}"#),
             ("POST", "/assistants/<assistant>/latest", json!({"version": 1}), W(v), 200, UNCOMPARED_SUCCESS),
             ("POST", "/assistants/<assistant>/latest", json!({"version": 1}), R(v), 500, r#"{"detail":"failed to get current version for assistant <assistant>"}"#),
+            // The create path may pre-read stored version order, but a versions-table
+            // read failure still has the established upstream insert-version detail.
             ("POST", "/assistants", json!({"graph_id": "plain"}), R(v), 500, r#"{"detail":"failed to insert assistant version into database: <id>"}"#),
             ("PATCH", "/assistants/<assistant>", json!({"metadata": {"x": 1}}), R(v), 500, r#"{"detail":"failed to get max version for assistant <assistant>"}"#),
             ("POST", "/assistants/<assistant>/versions", json!({}), R("lgs_assistant"), 500, r#"{"detail":"failed to get assistant <assistant> versions"}"#),

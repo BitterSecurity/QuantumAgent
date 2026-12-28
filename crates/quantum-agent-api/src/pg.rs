@@ -988,7 +988,9 @@ impl PgMeta {
         let tx = c.transaction().await?;
         let id = &a.assistant_id;
         step(&tx, ASSISTANT_UPSERT, &[id, &dumps(a)], || format!("failed to insert assistant into database: {id}")).await?;
-        let rows = step(&tx, VERSION_EXISTING_ORDER, &[id], || format!("failed to read assistant version history: {id}")).await?;
+        // The preflight read is part of version creation; keep the upstream
+        // create-path error detail when the versions table is unavailable.
+        let rows = step(&tx, VERSION_EXISTING_ORDER, &[id], || format!("failed to insert assistant version into database: {id}")).await?;
         let mut stored = std::collections::HashMap::<i64, Vec<(i64, Value)>>::new();
         for row in rows {
             stored.entry(i64::from(row.get::<_, i32>(0))).or_default().push((row.get(1), row.get(2)));
