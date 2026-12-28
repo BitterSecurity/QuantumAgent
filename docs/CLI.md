@@ -103,6 +103,8 @@ Creates a project in `PATH`, which must be missing or empty. Without `PATH`, `ne
 
 Builds the server with `cargo` and runs it in memory. When a graph crate, a `dependencies` directory, `quantum-agent.json`, or the env file changes, `dev` rebuilds and restarts the server. A failed build keeps the old server running. `dev` saves state to `.quantum-agent/dev-state.json` and loads it after a restart, unless the config sets `disable_persistence: true`.
 
+If a restore fails, the new server stops before its periodic save starts. The original file stays in place. Inspect the reported record before retrying. An existing state path must be a regular file; the server refuses a symlink or directory. This JSON supports a fresh in-memory development server. PostgreSQL import is refused because the JSON lacks absolute assistant-version ordinals and a transaction spanning all record types. Use a PostgreSQL backup for database recovery.
+
 | Option | Default | Effect |
 | --- | --- | --- |
 | `--host` | `127.0.0.1` | Interface to bind. Use `0.0.0.0` only on trusted networks. |

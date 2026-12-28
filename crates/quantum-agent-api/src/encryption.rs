@@ -759,6 +759,9 @@ impl MetaStore for EncryptedMeta {
     async fn run_list_active(&self) -> DbResult<Vec<Run>> {
         Ok(self.dec_all(self.inner.run_list_active().await?, Encryption::decrypt_run))
     }
+    async fn run_count(&self) -> DbResult<usize> {
+        self.inner.run_count().await
+    }
     async fn assistant_runs_in_flight(&self, assistant_id: &str) -> DbResult<Vec<Run>> {
         Ok(self.dec_all(self.inner.assistant_runs_in_flight(assistant_id).await?, Encryption::decrypt_run))
     }
