@@ -409,7 +409,7 @@ impl ToolNode {
                 Ok(v) => v,
                 Err(errs) => {
                     tool_error(schema::format_validation_error(tool.name(), &errs));
-                    return Err(invocation_error(&call.name, &errs, &call.args));
+                    return Err(invocation_error(&call.name, &errs));
                 }
             };
             valid.extend(injected);
@@ -469,13 +469,13 @@ impl ToolNode {
                             count += self.command_messages(c).iter().filter(|m| messages::is_tool(m) && m.get("tool_call_id").and_then(Value::as_str) == Some(expected)).count()
                         }
                         ToolOutput::Message(_) => {}
-                        _ => return Err(fail("TypeError", format!("Tool {} returned a list with invalid element types: expected all Command or ToolMessage", call.name))),
+                        _ => return Err(fail("TypeError", format!("Tool {} returned a list with an invalid element type: expected each element to be a Command or ToolMessage. Correct the returned list, then retry.", call.name))),
                     }
                 }
                 if count != 1 {
                     return Err(fail(
                         "ValueError",
-                        format!("Tool {} returned a list with {count} messages bound to tool_call_id {}; expected exactly one terminating ToolMessage.", call.name, py_repr(&json!(expected))),
+                        format!("Tool {} returned a list with {count} ToolMessages bound to this call's ID; expected exactly one terminating ToolMessage. Correct the returned list, then retry.", call.name),
                     ));
                 }
                 let mut out = Vec::new();
@@ -510,23 +510,16 @@ impl ToolNode {
             return Ok(c);
         }
         let list_update = is_list_update(&c);
-        let update_repr = || {
-            if list_update {
-                py_repr(&c.update.first().map(|(_, v)| v.to_value()).unwrap_or(Value::Null))
-            } else {
-                py_repr(&Value::Object(c.update.iter().map(|(k, v)| (k.clone(), v.to_value())).collect()))
-            }
-        };
         if !list_update && input_type == InputType::List {
             return Err(fail(
                 "ValueError",
-                format!("Tools can provide a dict in Command.update only when using dict with '{}' key as ToolNode input, got: {} for tool '{}'", self.messages_key, update_repr(), call.name),
+                format!("Tool '{}' returned a dict in Command.update, but this ToolNode expects a list of messages. Return a list update matching the input state, then retry.", call.name),
             ));
         }
         if list_update && input_type != InputType::List {
             return Err(fail(
                 "ValueError",
-                format!("Tools can provide a list of messages in Command.update only when using list of messages as ToolNode input, got: {} for tool '{}'", update_repr(), call.name),
+                format!("Tool '{}' returned a list in Command.update, but this ToolNode expects a dict with '{}' as its messages key. Return a dict update matching the input state, then retry.", call.name, self.messages_key),
             ));
         }
         let msgs = self.command_messages(&c);
@@ -550,9 +543,8 @@ impl ToolNode {
             return Err(fail(
                 "ValueError",
                 format!(
-                    "Expected to have a matching ToolMessage in Command.update for tool '{}', got: {}. Every tool call (LLM requesting to call a tool) in the message history MUST have a corresponding ToolMessage. You can fix it by modifying the tool to return {}.",
+                    "Expected to have a matching ToolMessage in Command.update for tool '{}'. Every tool call in the message history must have a corresponding ToolMessage with this call's tool_call_id. Modify the tool to return {} and retry.",
                     call.name,
-                    py_repr(&Value::Array(renamed.clone())),
                     if input_type == InputType::Dict {
                         "`Command(update={\"messages\": [ToolMessage(\"Success\", tool_call_id=tool_call_id), ...]}, ...)`"
                     } else {
@@ -573,6 +565,69 @@ impl ToolNode {
 /// [`ROOT`] alone.
 fn is_list_update(c: &Command) -> bool {
     matches!(c.update.as_slice(), [(k, _)] if k == ROOT)
+}
+
+#[cfg(test)]
+mod safe_diagnostic_tests {
+    use super::*;
+
+    #[test]
+    fn command_state_shape_errors_omit_update_values() {
+        let node = ToolNode::new(Vec::new());
+        let call = ToolCall::new("sample", json!({}), "call-1");
+        let dict = Command::new(
+            vec![("messages".into(), CVal::json(json!(["private-dict-value"])))],
+            vec![],
+        );
+        let error = node
+            .validate_command(dict, &call, InputType::List, true)
+            .unwrap_err()
+            .str_py();
+        assert!(
+            error.contains("ValueError")
+                && error.contains("expects a list of messages")
+                && error.contains("retry")
+        );
+        assert!(!error.contains("private-dict-value"));
+
+        let list = Command::new(
+            vec![(ROOT.into(), CVal::json(json!(["private-list-value"])))],
+            vec![],
+        );
+        let error = node
+            .validate_command(list, &call, InputType::Dict, true)
+            .unwrap_err()
+            .str_py();
+        assert!(
+            error.contains("ValueError")
+                && error.contains("expects a dict")
+                && error.contains("messages")
+                && error.contains("retry")
+        );
+        assert!(!error.contains("private-list-value"));
+    }
+
+    #[test]
+    fn many_result_count_error_omits_call_id() {
+        let node = ToolNode::new(Vec::new());
+        let call = ToolCall::new("sample", json!({}), "private-call-id");
+        let output = ToolOutput::Many(vec![ToolOutput::Message(messages::tool(
+            "private-output",
+            "other-call",
+            None,
+        ))]);
+        let error = node
+            .normalize(output, &call, InputType::Dict)
+            .unwrap_err()
+            .str_py();
+        assert!(
+            error.contains("ValueError")
+                && error.contains("expected exactly one terminating ToolMessage")
+                && error.contains("retry")
+        );
+        assert!(!error.contains("private-call-id"));
+        assert!(!error.contains("private-output"));
+    }
 }
 
 /// `_format_output`: what a tool run reports at its end (a `ToolMessage` for plain content).
@@ -617,10 +672,9 @@ fn error_message(content: String, call: &ToolCall) -> Value {
     m
 }
 
-/// `ToolInvocationError(name, source, kwargs, filtered_errors)`.
-fn invocation_error(name: &str, errors: &[FieldError], kwargs: &Value) -> Fail {
-    let detail = errors.iter().map(|e| format!("{}: {}", e.loc_str(), e.msg)).collect::<Vec<_>>().join("\n");
-    let msg = format!("Error invoking tool '{name}' with kwargs {} with error:\n {detail}\n Please fix the error and try again.", py_repr(kwargs));
+/// `ToolInvocationError` with schema evidence but without argument values.
+fn invocation_error(name: &str, errors: &[FieldError]) -> Fail {
+    let msg = format!("Error invoking tool '{name}':\n{}", schema::format_validation_error(name, errors));
     Fail::Py(TOOL_INVOCATION_ERROR, msg)
 }
 

@@ -62,10 +62,19 @@ async fn tool_errors_become_messages_when_handled() {
 #[tokio::test]
 async fn invalid_tool_arguments_keep_field_evidence_without_values() {
     let model = Arc::new(ScriptedChatModel::new(vec![
-        vec![ToolCall::new("add", json!({"a": "private-invalid-arg", "b": 1}), "bad-args")],
+        vec![ToolCall::new(
+            "add",
+            json!({"a": "private-invalid-arg", "b": 1}),
+            "bad-args",
+        )],
         vec![],
     ]));
-    let graph = react_graph(model, ToolNode::new(vec![add_tool()]), None, CompileOpts::default());
+    let graph = react_graph(
+        model,
+        ToolNode::new(vec![add_tool()]),
+        None,
+        CompileOpts::default(),
+    );
     let (out, events) = run(
         &graph,
         hi(),
@@ -76,14 +85,51 @@ async fn invalid_tool_arguments_keep_field_evidence_without_values() {
     assert_eq!(message["status"], "error");
     let content = message["content"].as_str().unwrap();
     assert!(!content.contains("private-invalid-arg"));
-    assert!(content.contains("a") && content.contains("int_parsing") && content.contains("retry"));
-    let streamed = events.iter().find_map(|event| match event {
-        Event::Tools(data) if data["tool_call_id"] == "bad-args" && data["event"] == "tool-error" => Some(data),
-        _ => None,
-    }).unwrap();
+    assert!(content.contains("\na\n  Expected an integer [type=int_parsing, input_type=str]"));
+    assert!(content.contains("retry"));
+    let streamed = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Tools(data)
+                if data["tool_call_id"] == "bad-args" && data["event"] == "tool-error" =>
+            {
+                Some(data)
+            }
+            _ => None,
+        })
+        .unwrap();
     let detail = streamed["message"].as_str().unwrap();
-    assert!(detail.contains("a") && detail.contains("int_parsing"));
+    assert!(detail.contains("\na\n  Expected an integer [type=int_parsing, input_type=str]"));
     assert!(!detail.contains("private-invalid-arg"));
+}
+
+#[tokio::test]
+async fn unhandled_invalid_arguments_omit_values() {
+    let model = Arc::new(ScriptedChatModel::new(vec![vec![ToolCall::new(
+        "add",
+        json!({"a": "private-unhandled-value", "b": 1}),
+        "bad-unhandled",
+    )]]));
+    let node =
+        ToolNode::new(vec![add_tool()]).with_handle_tool_errors(HandleToolErrors::All(false));
+    let graph = react_graph(model, node, None, CompileOpts::default());
+    let error = invoke(
+        &graph,
+        &Saver::memory(),
+        "t",
+        Input::Value(hi()),
+        &RunOpts::default(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap_err();
+    let detail = error.str_py();
+    assert!(
+        detail.contains("ToolInvocationError")
+            && detail.contains("int_parsing")
+            && detail.contains("retry")
+    );
+    assert!(!detail.contains("private-unhandled-value"));
 }
 
 fn invalid_command_tool() -> ToolRef {
@@ -108,7 +154,8 @@ async fn invalid_tool_command_never_streams_a_finished_result() {
         vec![ToolCall::new("invalid_command", json!({}), "bad-1")],
         vec![],
     ]));
-    let node = ToolNode::new(vec![invalid_command_tool()]).with_handle_tool_errors(HandleToolErrors::All(true));
+    let node = ToolNode::new(vec![invalid_command_tool()])
+        .with_handle_tool_errors(HandleToolErrors::All(true));
     let graph = react_graph(model, node, None, CompileOpts::default());
     let (out, events) = run(
         &graph,
@@ -118,7 +165,12 @@ async fn invalid_tool_command_never_streams_a_finished_result() {
     .await;
 
     assert_eq!(out["messages"][2]["status"], "error");
-    assert!(!out["messages"][2]["content"].as_str().unwrap().contains("private-output"));
+    assert!(
+        !out["messages"][2]["content"]
+            .as_str()
+            .unwrap()
+            .contains("private-output")
+    );
     let lifecycle: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
@@ -145,10 +197,17 @@ async fn invalid_tool_command_never_streams_a_finished_result() {
 
 #[tokio::test]
 async fn unhandled_invalid_command_error_omits_tool_output() {
-    let model = Arc::new(ScriptedChatModel::new(vec![
-        vec![ToolCall::new("invalid_command", json!({}), "bad-2")],
-    ]));
-    let graph = react_graph(model, ToolNode::new(vec![invalid_command_tool()]), None, CompileOpts::default());
+    let model = Arc::new(ScriptedChatModel::new(vec![vec![ToolCall::new(
+        "invalid_command",
+        json!({}),
+        "bad-2",
+    )]]));
+    let graph = react_graph(
+        model,
+        ToolNode::new(vec![invalid_command_tool()]),
+        None,
+        CompileOpts::default(),
+    );
     let saver = Saver::memory();
     let error = invoke(
         &graph,
@@ -286,7 +345,7 @@ async fn validation_node_reports_pydantic_errors() {
     let msgs = out["messages"].as_array().unwrap();
     assert_eq!(msgs[2]["content"], r#"{"a":5,"b":"d"}"#);
     assert_eq!(msgs[3]["additional_kwargs"]["is_error"], true);
-    assert!(msgs[3]["content"].as_str().unwrap().starts_with("2 validation errors for Pt\na\n  Field required"));
+    assert!(msgs[3]["content"].as_str().unwrap().starts_with("2 validation errors for Pt\na\n  Expected a required field"));
     assert!(!msgs[3]["content"].as_str().unwrap().contains("private-validation-value"));
 }
 
