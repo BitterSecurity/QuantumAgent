@@ -74,7 +74,9 @@ pub async fn write<W: Write + Send>(w: &mut W, meta: &dyn MetaStore, saver: Opti
     let mut seq = Seq::open(w, "assistants", true).map_err(io_err)?;
     for a in meta.assistant_list().await? {
         let Some(mut versions) = meta.assistant_versions(&a.assistant_id, &|_: &Assistant| true).await? else { continue };
-        versions.reverse();
+        // Keep equal-version rows in their source order when saving an
+        // API-ordered (version-descending) list for a later reload.
+        versions.sort_by_key(|v| v.version);
         seq.item(w, &SavedAssistant { a, versions }).map_err(io_err)?;
     }
     seq.close(w).map_err(io_err)?;
@@ -298,11 +300,37 @@ impl Persister {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::meta::InMemoryMeta;
+    use crate::meta::{InMemoryMeta, MetaStore, SetLatest};
     use axum::body::Body;
     use axum::http::Request;
     use http_body_util::BodyExt;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn duplicate_versions_keep_first_match_across_memory_save_and_reload() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let assistant = crate::state::new_assistant(id.clone(), "graph".into(), json!({}), json!({}), serde_json::Map::new(), "current".into(), None);
+        let mut first = assistant.current_version();
+        first.name = "first-v1".into();
+        let mut second = first.clone();
+        second.version = 2;
+        second.name = "v2".into();
+        let mut third = first.clone();
+        third.name = "later-v1".into();
+        let original = InMemoryMeta::default();
+        original.assistant_create(assistant, vec![first, second, third]).await.unwrap();
+        let names = |rows: Vec<crate::model::AssistantVersion>| rows.into_iter().map(|v| v.name).collect::<Vec<_>>();
+        assert_eq!(names(original.assistant_versions(&id, &|_| true).await.unwrap().unwrap()), vec!["v2", "first-v1", "later-v1"]);
+
+        let saved = export(&original, None, None).await.unwrap();
+        let reloaded = InMemoryMeta::default();
+        import(&saved, &reloaded, None, None).await;
+        assert_eq!(names(reloaded.assistant_versions(&id, &|_| true).await.unwrap().unwrap()), vec!["v2", "first-v1", "later-v1"]);
+        let SetLatest::Set(selected) = reloaded.assistant_set_latest(&id, 1, &|_| true).await.unwrap() else {
+            panic!("first historical version was not selectable");
+        };
+        assert_eq!(selected.name, "first-v1");
+    }
 
     /// The streamed save writes what loads back into the same state: records, checkpoints
     /// (history and writes) and store items survive a save → load → save unchanged.

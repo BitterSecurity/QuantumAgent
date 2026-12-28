@@ -271,6 +271,8 @@ pub trait MetaStore: Send + Sync {
     async fn assistant_get(&self, id: &str) -> DbResult<Option<Assistant>>;
     /// Store a new assistant with its versions, oldest first: a created assistant's is its
     /// current one ([`Assistant::current_version`]), a restored one's every saved version.
+    /// PostgreSQL preserves existing rows on retry and rejects an input whose equal-version
+    /// order cannot coexist with them. Restore complete history into an empty target.
     async fn assistant_create(&self, a: Assistant, versions: Vec<AssistantVersion>) -> DbResult<()>;
     /// Apply default-assistant creation and description changes as one atomic unit.
     /// A stale expected version or an occupied create ID aborts the whole batch.
@@ -854,7 +856,13 @@ impl MetaStore for InMemoryMeta {
     }
 
     async fn assistant_versions(&self, id: &str, visible: Visible<'_, Assistant>) -> DbResult<Option<Vec<AssistantVersion>>> {
-        Ok(self.assistants.lock().unwrap().get(id).filter(|s| visible(&s.a)).map(|s| s.versions.iter().rev().cloned().collect()))
+        Ok(self.assistants.lock().unwrap().get(id).filter(|s| visible(&s.a)).map(|s| {
+            let mut versions = s.versions.clone();
+            // A stable sort keeps the first stored row first among duplicate
+            // visible version numbers, as the persisted PostgreSQL ordinal does.
+            versions.sort_by_key(|v| std::cmp::Reverse(v.version));
+            versions
+        }))
     }
 
     async fn assistant_set_latest(&self, id: &str, version: i64, visible: Visible<'_, Assistant>) -> DbResult<SetLatest> {
