@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Proposed opt-in PostgreSQL Store mutation journal for an empty, non-vector Store. It records original and changed Item rows atomically with API writes and TTL deletion, then verifies them after restart. Existing Stores are refused instead of inventing history. Full-volume rollback and assistant, cron, and vector recovery remain separate gates ([PR pending](https://github.com/BitterSecurity/QuantumAgent/compare/main...feat/store-mutation-journal-20261228); [Decepticon #2034](https://github.com/BitterSecurity/Decepticon/issues/2034)).
+- Proposed opt-in PostgreSQL Store mutation journal for an empty, non-vector Store. It records original and changed Item rows atomically with API writes and TTL deletion, then verifies them after restart. Existing Stores are refused instead of inventing history. Full-volume rollback and assistant, cron, and vector recovery remain separate gates ([PR #58](https://github.com/BitterSecurity/QuantumAgent/pull/58); [Decepticon #2034](https://github.com/BitterSecurity/Decepticon/issues/2034)).
 
 - Proposed fail-closed `quantum-agent dev` state restore: report malformed or rejected records, preserve the original file after a failed reload, and reject PostgreSQL import of JSON that lacks absolute assistant-version ordinals. Store export now reports read errors instead of saving an incomplete snapshot ([PR #57](https://github.com/BitterSecurity/QuantumAgent/pull/57); [issue #56](https://github.com/BitterSecurity/QuantumAgent/issues/56)).
 
