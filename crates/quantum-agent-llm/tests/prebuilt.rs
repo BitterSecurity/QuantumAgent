@@ -79,7 +79,12 @@ async fn invalid_tool_command_never_streams_a_finished_result() {
     ]));
     let node = ToolNode::new(vec![invalid]).with_handle_tool_errors(HandleToolErrors::All(true));
     let graph = react_graph(model, node, None, CompileOpts::default());
-    let (out, events) = run(&graph, hi(), StreamCfg::new(&[StreamMode::Values, StreamMode::Tools])).await;
+    let (out, events) = run(
+        &graph,
+        hi(),
+        StreamCfg::new(&[StreamMode::Values, StreamMode::Tools]),
+    )
+    .await;
 
     assert_eq!(out["messages"][2]["status"], "error");
     let lifecycle: Vec<_> = events
@@ -90,10 +95,17 @@ async fn invalid_tool_command_never_streams_a_finished_result() {
         })
         .collect();
     assert_eq!(lifecycle, ["tool-started", "tool-error"]);
-    let error = events.iter().find_map(|event| match event {
-        Event::Tools(data) if data["tool_call_id"] == "bad-1" && data["event"] == "tool-error" => Some(data),
-        _ => None,
-    }).unwrap();
+    let error = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Tools(data)
+                if data["tool_call_id"] == "bad-1" && data["event"] == "tool-error" =>
+            {
+                Some(data)
+            }
+            _ => None,
+        })
+        .unwrap();
     let detail = error["message"].as_str().unwrap();
     assert!(detail.contains("validation") && detail.contains("retry"));
     assert!(!detail.contains("private-output"));
@@ -106,11 +118,8 @@ async fn valid_command_stream_keeps_the_original_output() {
         "",
         json!({"type": "object", "properties": {}}),
         |_args, runtime| async move {
-            let message = quantum_agent_llm::messages::tool(
-                json!("raw"),
-                &runtime.tool_call_id,
-                None,
-            );
+            let message =
+                quantum_agent_llm::messages::tool(json!("raw"), &runtime.tool_call_id, None);
             Ok::<_, Fail>(ToolOutput::Command(Command::new(
                 vec![("messages".into(), CVal::json(json!([message])))],
                 vec![],
@@ -122,13 +131,30 @@ async fn valid_command_stream_keeps_the_original_output() {
         vec![ToolCall::new("valid_command", json!({}), "good-1")],
         vec![],
     ]));
-    let graph = react_graph(model, ToolNode::new(vec![command]), None, CompileOpts::default());
-    let (out, events) = run(&graph, hi(), StreamCfg::new(&[StreamMode::Values, StreamMode::Tools])).await;
+    let graph = react_graph(
+        model,
+        ToolNode::new(vec![command]),
+        None,
+        CompileOpts::default(),
+    );
+    let (out, events) = run(
+        &graph,
+        hi(),
+        StreamCfg::new(&[StreamMode::Values, StreamMode::Tools]),
+    )
+    .await;
 
-    let finished = events.iter().find_map(|event| match event {
-        Event::Tools(data) if data["tool_call_id"] == "good-1" && data["event"] == "tool-finished" => Some(data),
-        _ => None,
-    }).unwrap();
+    let finished = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Tools(data)
+                if data["tool_call_id"] == "good-1" && data["event"] == "tool-finished" =>
+            {
+                Some(data)
+            }
+            _ => None,
+        })
+        .unwrap();
     let raw = &finished["output"]["command"]["update"]["messages"][0];
     assert_eq!(raw["content"], "raw");
     assert!(raw.get("name").is_none());
