@@ -423,10 +423,17 @@ impl ToolNode {
                     return Err(e);
                 }
             };
+            let normalized = match self.normalize(out, call, input_type) {
+                Ok(output) => output,
+                Err(error) => {
+                    tool_error("Tool output failed validation before graph update. Check the returned ToolMessage or Command shape and tool call ID, then retry after correcting the tool.".into());
+                    return Err(error);
+                }
+            };
             if tools_on {
-                ctx.emit_tool_event(json!({"event": "tool-finished", "tool_call_id": tcid, "output": formatted_output(&out, &tcid, tool.name())}));
+                ctx.emit_tool_event(json!({"event": "tool-finished", "tool_call_id": tcid, "output": formatted_output(&normalized, &tcid, tool.name())}));
             }
-            self.normalize(out, call, input_type)
+            Ok(normalized)
         }
         .await;
         match res {

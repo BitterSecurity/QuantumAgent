@@ -67,7 +67,7 @@ async fn invalid_tool_command_never_streams_a_finished_result() {
         json!({"type": "object", "properties": {}}),
         |_args, _runtime| async move {
             Ok::<_, Fail>(ToolOutput::Command(Command::new(
-                vec![("other".into(), CVal::json(json!(1)))],
+                vec![("other".into(), CVal::json(json!("private-output")))],
                 vec![],
             )))
         },
@@ -90,6 +90,13 @@ async fn invalid_tool_command_never_streams_a_finished_result() {
         })
         .collect();
     assert_eq!(lifecycle, ["tool-started", "tool-error"]);
+    let error = events.iter().find_map(|event| match event {
+        Event::Tools(data) if data["tool_call_id"] == "bad-1" && data["event"] == "tool-error" => Some(data),
+        _ => None,
+    }).unwrap();
+    let detail = error["message"].as_str().unwrap();
+    assert!(detail.contains("validation") && detail.contains("retry"));
+    assert!(!detail.contains("private-output"));
 }
 
 #[tokio::test]
