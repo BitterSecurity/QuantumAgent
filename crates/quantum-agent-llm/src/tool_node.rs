@@ -423,6 +423,7 @@ impl ToolNode {
                     return Err(e);
                 }
             };
+            let stream_output = tools_on.then(|| formatted_output(&out, &tcid, tool.name()));
             let normalized = match self.normalize(out, call, input_type) {
                 Ok(output) => output,
                 Err(error) => {
@@ -430,8 +431,8 @@ impl ToolNode {
                     return Err(error);
                 }
             };
-            if tools_on {
-                ctx.emit_tool_event(json!({"event": "tool-finished", "tool_call_id": tcid, "output": formatted_output(&normalized, &tcid, tool.name())}));
+            if let Some(output) = stream_output {
+                ctx.emit_tool_event(json!({"event": "tool-finished", "tool_call_id": tcid, "output": output}));
             }
             Ok(normalized)
         }

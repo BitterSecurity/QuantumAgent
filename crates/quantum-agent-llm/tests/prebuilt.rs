@@ -100,6 +100,42 @@ async fn invalid_tool_command_never_streams_a_finished_result() {
 }
 
 #[tokio::test]
+async fn valid_command_stream_keeps_the_original_output() {
+    let command = tool_fn(
+        "valid_command",
+        "",
+        json!({"type": "object", "properties": {}}),
+        |_args, runtime| async move {
+            let message = quantum_agent_llm::messages::tool(
+                json!("raw"),
+                &runtime.tool_call_id,
+                None,
+            );
+            Ok::<_, Fail>(ToolOutput::Command(Command::new(
+                vec![("messages".into(), CVal::json(json!([message])))],
+                vec![],
+            )))
+        },
+    )
+    .into_ref();
+    let model = Arc::new(ScriptedChatModel::new(vec![
+        vec![ToolCall::new("valid_command", json!({}), "good-1")],
+        vec![],
+    ]));
+    let graph = react_graph(model, ToolNode::new(vec![command]), None, CompileOpts::default());
+    let (out, events) = run(&graph, hi(), StreamCfg::new(&[StreamMode::Values, StreamMode::Tools])).await;
+
+    let finished = events.iter().find_map(|event| match event {
+        Event::Tools(data) if data["tool_call_id"] == "good-1" && data["event"] == "tool-finished" => Some(data),
+        _ => None,
+    }).unwrap();
+    let raw = &finished["output"]["command"]["update"]["messages"][0];
+    assert_eq!(raw["content"], "raw");
+    assert!(raw.get("name").is_none());
+    assert_eq!(out["messages"][2]["name"], "valid_command");
+}
+
+#[tokio::test]
 async fn messages_stream_has_model_chunks_and_tool_messages() {
     let model = Arc::new(ScriptedChatModel::new(vec![vec![ToolCall::new("add", json!({"a": 1, "b": 2}), "c1")], vec![]]).with_stream(true));
     let g = react_graph(model, ToolNode::new(vec![add_tool()]), None, CompileOpts::default());
