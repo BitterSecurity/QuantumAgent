@@ -101,6 +101,16 @@ const META_MIGRATIONS: &[&str] = &[
         END IF;
     END;
     $migration$",
+    // Existing rows are unique by (assistant_id, version), so ordinal zero
+    // preserves their identity. An importer can assign source-list ordinals
+    // to distinct rows with the same visible version without dropping history.
+    "DO $migration$
+    BEGIN
+        ALTER TABLE lgs_assistant_version ADD COLUMN IF NOT EXISTS ordinal BIGINT NOT NULL DEFAULT 0;
+        ALTER TABLE lgs_assistant_version DROP CONSTRAINT IF EXISTS lgs_assistant_version_pkey;
+        ALTER TABLE lgs_assistant_version ADD CONSTRAINT lgs_assistant_version_pkey PRIMARY KEY (assistant_id, version, ordinal);
+    END;
+    $migration$",
 ];
 
 /// SQL for a custom-auth filter over `<col>` (a record's metadata), appending parameters
@@ -978,8 +988,18 @@ impl PgMeta {
         let tx = c.transaction().await?;
         let id = &a.assistant_id;
         step(&tx, ASSISTANT_UPSERT, &[id, &dumps(a)], || format!("failed to insert assistant into database: {id}")).await?;
+        let mut occurrences = std::collections::HashMap::<i64, i64>::new();
+        let mut matching_payloads = std::collections::HashMap::<(i64, String), i64>::new();
         for v in versions {
-            step(&tx, VERSION_INSERT_NEW, &[id, &(v.version as i32), &dumps(v)], || format!("failed to insert assistant version into database: {id}")).await?;
+            let ordinal = occurrences.entry(v.version).or_insert(0);
+            let payload = dumps(v);
+            let matching = matching_payloads.entry((v.version, payload.clone())).or_insert(0);
+            *matching = matching.checked_add(1).ok_or_else(|| DbError::new("assistant version occurrence exhausted", false))?;
+            let existing = step(&tx, VERSION_MATCHING_COUNT, &[id, &(v.version as i32), &payload], || format!("failed to check assistant version in database: {id}")).await?;
+            if existing[0].get::<_, i64>(0) < *matching {
+                step(&tx, VERSION_INSERT_NEW, &[id, &(v.version as i32), &*ordinal, &payload], || format!("failed to insert assistant version into database: {id}")).await?;
+            }
+            *ordinal = ordinal.checked_add(1).ok_or_else(|| DbError::new("assistant version ordinal exhausted", false))?;
         }
         tx.commit().await?;
         Ok(())
@@ -1011,8 +1031,11 @@ impl PgMeta {
         let tx = c.transaction().await?;
         let rows = step(
             &tx,
-            "SELECT COALESCE(a.doc, a.data::json), COALESCE(v.doc, v.data::json) FROM lgs_assistant a
-             LEFT JOIN lgs_assistant_version v ON v.assistant_id = a.assistant_id AND v.version = $2::int8
+            "SELECT COALESCE(a.doc, a.data::json),
+                    (SELECT COALESCE(v.doc, v.data::json) FROM lgs_assistant_version v
+                     WHERE v.assistant_id = a.assistant_id AND v.version = $2::int8
+                     ORDER BY v.ordinal ASC LIMIT 1)
+             FROM lgs_assistant a
              WHERE a.assistant_id = $1 FOR UPDATE OF a",
             &[&id, &version],
             || format!("failed to get current version for assistant {id}"),
@@ -1173,7 +1196,8 @@ const ASSISTANT_UPSERT: &str =
 const ASSISTANT_INSERT: &str = "INSERT INTO lgs_assistant (assistant_id, data) VALUES ($1, $2::text::jsonb)";
 const ASSISTANT_UPDATE: &str = "UPDATE lgs_assistant SET data = $2::text::jsonb, doc = NULL WHERE assistant_id = $1";
 const VERSION_INSERT: &str = "INSERT INTO lgs_assistant_version (assistant_id, version, data) VALUES ($1, $2, $3::text::jsonb)";
-const VERSION_INSERT_NEW: &str = "INSERT INTO lgs_assistant_version (assistant_id, version, data) VALUES ($1, $2, $3::text::jsonb) ON CONFLICT DO NOTHING";
+const VERSION_INSERT_NEW: &str = "INSERT INTO lgs_assistant_version (assistant_id, version, ordinal, data) VALUES ($1, $2, $3, $4::text::jsonb) ON CONFLICT DO NOTHING";
+const VERSION_MATCHING_COUNT: &str = "SELECT count(*) FROM lgs_assistant_version WHERE assistant_id = $1 AND version = $2 AND data = $3::text::jsonb";
 
 const THREAD_UPSERT: &str = "INSERT INTO lgs_thread (thread_id, data, vals) VALUES ($1, $2::text::jsonb, $3::text::jsonb)
      ON CONFLICT (thread_id) DO UPDATE SET data = EXCLUDED.data, vals = EXCLUDED.vals, doc = NULL";
@@ -1368,7 +1392,7 @@ impl MetaStore for PgMeta {
     async fn assistant_versions(&self, id: &str, visible: Visible<'_, Assistant>) -> DbResult<Option<Vec<AssistantVersion>>> {
         let row = self
             .row_opt(
-                "SELECT COALESCE(a.doc, a.data::json), (SELECT json_agg(COALESCE(v.doc, v.data::json) ORDER BY v.version DESC) FROM lgs_assistant_version v WHERE v.assistant_id = a.assistant_id)
+                "SELECT COALESCE(a.doc, a.data::json), (SELECT json_agg(COALESCE(v.doc, v.data::json) ORDER BY v.version DESC, v.ordinal ASC) FROM lgs_assistant_version v WHERE v.assistant_id = a.assistant_id)
                  FROM lgs_assistant a WHERE a.assistant_id = $1",
                 &[&id],
             )

@@ -854,7 +854,13 @@ impl MetaStore for InMemoryMeta {
     }
 
     async fn assistant_versions(&self, id: &str, visible: Visible<'_, Assistant>) -> DbResult<Option<Vec<AssistantVersion>>> {
-        Ok(self.assistants.lock().unwrap().get(id).filter(|s| visible(&s.a)).map(|s| s.versions.iter().rev().cloned().collect()))
+        Ok(self.assistants.lock().unwrap().get(id).filter(|s| visible(&s.a)).map(|s| {
+            let mut versions = s.versions.clone();
+            // A stable sort keeps the first stored row first among duplicate
+            // visible version numbers, as the persisted PostgreSQL ordinal does.
+            versions.sort_by_key(|v| std::cmp::Reverse(v.version));
+            versions
+        }))
     }
 
     async fn assistant_set_latest(&self, id: &str, version: i64, visible: Visible<'_, Assistant>) -> DbResult<SetLatest> {
