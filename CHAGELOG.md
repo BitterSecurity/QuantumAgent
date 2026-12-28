@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Proposed fail-closed `quantum-agent dev` state restore: report malformed or rejected records, preserve the original file after a failed reload, and reject PostgreSQL import of JSON that lacks absolute assistant-version ordinals. Store export now reports read errors instead of saving an incomplete snapshot ([issue #56](https://github.com/BitterSecurity/quantum-agent/issues/56); PR link pending).
+
 - Preserve duplicate assistant version rows and first-match restore behavior with a PostgreSQL source ordinal key. Existing unique-version rows upgrade in place at ordinal zero; new rows append past occupied ordinals. Creating an assistant rejects a requested order that conflicts with stored history without changing the current record. In-memory listings and dev-state roundtrips keep equal-version order, but dev-state export does not retain absolute PostgreSQL ordinals and full-history restore requires an empty target. Decepticon migration must supply its absolute source indexes through a verified importer, and its graph-id restore semantics remain a separate compatibility gate ([PR #55](https://github.com/BitterSecurity/quantum-agent/pull/55)).
 
 - Proposed preservation of a delayed run's stored due time when a worker restarts. Pending runs imported from v2 retain their remaining wait or become eligible immediately after the due time; retries of runs already started keep their existing behavior ([PR #54](https://github.com/BitterSecurity/QuantumAgent/pull/54)).

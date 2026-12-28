@@ -533,7 +533,8 @@ pub async fn run_mode(setup: impl FnOnce(&mut Setup) -> Result<(), String>, o: L
     let persister = match std::env::var("QUANTUM_AGENT_DEV_STATE") {
         Ok(p) if !p.is_empty() && o.database_uri.is_none() => {
             let backends = cfg.persistence();
-            Some(crate::devstate::Persister::start(p.into(), cfg.meta.clone(), backends.owned_saver().cloned(), backends.owned_store().cloned()).await)
+            Some(crate::devstate::Persister::start(p.into(), cfg.meta.clone(), backends.owned_saver().cloned(), backends.owned_store().cloned()).await
+                .map_err(|e| format!("cannot restore dev state: {e}"))?)
         }
         _ => None,
     };
