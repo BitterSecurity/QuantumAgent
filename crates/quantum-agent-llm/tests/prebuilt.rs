@@ -123,12 +123,9 @@ async fn unhandled_invalid_arguments_omit_values() {
     )
     .await
     .unwrap_err();
+    assert_eq!(error.kind(), "ToolInvocationError");
     let detail = error.str_py();
-    assert!(
-        detail.contains("ToolInvocationError")
-            && detail.contains("int_parsing")
-            && detail.contains("retry")
-    );
+    assert!(detail.contains("int_parsing") && detail.contains("retry"));
     assert!(!detail.contains("private-unhandled-value"));
 }
 

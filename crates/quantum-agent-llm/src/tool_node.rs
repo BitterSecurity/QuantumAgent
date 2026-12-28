@@ -579,28 +579,25 @@ mod safe_diagnostic_tests {
             vec![("messages".into(), CVal::json(json!(["private-dict-value"])))],
             vec![],
         );
-        let error = node
+        let failure = node
             .validate_command(dict, &call, InputType::List, true)
-            .unwrap_err()
-            .str_py();
-        assert!(
-            error.contains("ValueError")
-                && error.contains("expects a list of messages")
-                && error.contains("retry")
-        );
+            .unwrap_err();
+        assert_eq!(failure.kind(), "ValueError");
+        let error = failure.str_py();
+        assert!(error.contains("expects a list of messages") && error.contains("retry"));
         assert!(!error.contains("private-dict-value"));
 
         let list = Command::new(
             vec![(ROOT.into(), CVal::json(json!(["private-list-value"])))],
             vec![],
         );
-        let error = node
+        let failure = node
             .validate_command(list, &call, InputType::Dict, true)
-            .unwrap_err()
-            .str_py();
+            .unwrap_err();
+        assert_eq!(failure.kind(), "ValueError");
+        let error = failure.str_py();
         assert!(
-            error.contains("ValueError")
-                && error.contains("expects a dict")
+            error.contains("expects a dict")
                 && error.contains("messages")
                 && error.contains("retry")
         );
@@ -616,13 +613,13 @@ mod safe_diagnostic_tests {
             "other-call",
             None,
         ))]);
-        let error = node
+        let failure = node
             .normalize(output, &call, InputType::Dict)
-            .unwrap_err()
-            .str_py();
+            .unwrap_err();
+        assert_eq!(failure.kind(), "ValueError");
+        let error = failure.str_py();
         assert!(
-            error.contains("ValueError")
-                && error.contains("expected exactly one terminating ToolMessage")
+            error.contains("expected exactly one terminating ToolMessage")
                 && error.contains("retry")
         );
         assert!(!error.contains("private-call-id"));

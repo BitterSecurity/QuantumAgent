@@ -68,7 +68,7 @@ pub fn format_validation_error(title: &str, errors: &[FieldError]) -> String {
             py_type_name(&e.input),
         ));
     }
-    s.push_str("\nCorrect the listed fields to match the tool schema, then retry.");
+    s.push_str("\nCheck each listed field's type, enum choices, or bound in the tool schema; correct the arguments, then retry.");
     s
 }
 
@@ -82,7 +82,7 @@ fn expected_shape(kind: &str) -> &'static str {
         "bool_type" | "bool_parsing" => "a boolean",
         "list_type" => "a list",
         "none_required" => "null",
-        "enum" => "a value declared in the tool schema",
+        "enum" => "a value from the field's enum choices in the tool schema",
         "greater_than" => "a number above the schema's exclusive lower bound",
         "greater_than_equal" => "a number at or above the schema's lower bound",
         "less_than" => "a number below the schema's exclusive upper bound",
@@ -405,7 +405,7 @@ mod tests {
         let e = validate(&pt(), &json!({"b": 3})).unwrap_err();
         assert_eq!(
             format_validation_error("Pt", &e),
-            "2 validation errors for Pt\na\n  Expected a required field [type=missing, input_type=dict]\nb\n  Expected a string [type=string_type, input_type=int]\nCorrect the listed fields to match the tool schema, then retry."
+            "2 validation errors for Pt\na\n  Expected a required field [type=missing, input_type=dict]\nb\n  Expected a string [type=string_type, input_type=int]\nCheck each listed field's type, enum choices, or bound in the tool schema; correct the arguments, then retry."
         );
     }
 
@@ -440,7 +440,7 @@ mod tests {
         let e = validate(&s, &json!({"max_count": 0})).unwrap_err();
         assert_eq!(
             format_validation_error("GrepSchema", &e),
-            "1 validation error for GrepSchema\nmax_count\n  Expected a number above the schema's exclusive lower bound [type=greater_than, input_type=int]\nCorrect the listed fields to match the tool schema, then retry."
+            "1 validation error for GrepSchema\nmax_count\n  Expected a number above the schema's exclusive lower bound [type=greater_than, input_type=int]\nCheck each listed field's type, enum choices, or bound in the tool schema; correct the arguments, then retry."
         );
         let e = validate(&s, &json!({"limit": 0.25})).unwrap_err();
         let msg = "Input should be greater than or equal to 0.5";
