@@ -173,6 +173,31 @@ async fn assistant_journal_tracks_api_edits_and_refuses_unclassified_sql() {
 
     drop(direct);
     drop(meta);
+    drop(client);
+    // Opt-in local restart check. Only a disposable task-owned PostgreSQL container is
+    // accepted, and the test is run alone when this environment variable is set.
+    if let Ok(container) = std::env::var("LG_PG_JOURNAL_RESTART_CONTAINER") {
+        assert!(container.starts_with("qa-assistant-journal-"));
+        let status = std::process::Command::new("docker")
+            .args(["restart", &container])
+            .status()
+            .expect("restart disposable PostgreSQL container");
+        assert!(status.success());
+        let ready = async {
+            loop {
+                if tokio_postgres::connect(&admin, tokio_postgres::NoTls)
+                    .await
+                    .is_ok()
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), ready)
+            .await
+            .expect("PostgreSQL did not become ready after restart");
+    }
     let reopened = PgMeta::connect(&uri, 4).await.unwrap();
     reopened.verify_assistant_mutation_journal().await.unwrap();
     reopened
@@ -206,6 +231,10 @@ async fn assistant_journal_tracks_api_edits_and_refuses_unclassified_sql() {
         .unwrap();
     assert!(reopened.verify_assistant_mutation_journal().await.is_err());
     drop(reopened);
+    let (client, connection) = tokio_postgres::connect(&admin, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
     client
         .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .await
