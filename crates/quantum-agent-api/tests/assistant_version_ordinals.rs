@@ -283,4 +283,116 @@ async fn postgres_upgrade_keeps_existing_row_and_imports_duplicate_ordinals() {
         .get::<_, i64>(0),
         2
     );
+
+    // A@0 and B@1 already occupy the first two ordinals. A changed input
+    // containing A twice must append the second A rather than lose it at B@1.
+    for _ in 0..2 {
+        reopened
+            .assistant_create(
+                second.clone(),
+                vec![
+                    duplicate.clone(),
+                    duplicate.clone(),
+                    later_duplicate.clone(),
+                ],
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        names(
+            reopened
+                .assistant_versions(&second_id, &|_| true)
+                .await
+                .unwrap()
+                .unwrap()
+        ),
+        vec!["first", "later", "first"]
+    );
+    let ordinals: Vec<i64> = db.query(
+        "SELECT ordinal FROM lgs_assistant_version WHERE assistant_id=$1 AND version=1 ORDER BY ordinal",
+        &[&second_id],
+    ).await.unwrap().into_iter().map(|row| row.get(0)).collect();
+    assert_eq!(ordinals, [0, 1, 2]);
+    assert_eq!(
+        serde_json::to_value(reopened.assistant_get(&second_id).await.unwrap().unwrap()).unwrap(),
+        serde_json::to_value(&second).unwrap(),
+        "assistant upsert committed without the requested duplicate version"
+    );
+
+    let third_id = uuid::Uuid::new_v4().to_string();
+    let third = new_assistant(
+        third_id.clone(),
+        "graph".into(),
+        json!({}),
+        json!({}),
+        Map::new(),
+        "current".into(),
+        None,
+    );
+    let mut a = third.current_version();
+    a.name = "A".into();
+    let mut b = a.clone();
+    b.name = "B".into();
+    let mut c = a.clone();
+    c.name = "C".into();
+    reopened
+        .assistant_create(third.clone(), vec![a.clone()])
+        .await
+        .unwrap();
+    db.execute(
+        "INSERT INTO lgs_assistant_version (assistant_id, version, ordinal, data) VALUES ($1,1,7,$2::text::jsonb)",
+        &[&third_id, &serde_json::to_string(&b).unwrap()],
+    ).await.unwrap();
+    for _ in 0..2 {
+        reopened
+            .assistant_create(third.clone(), vec![a.clone(), b.clone(), c.clone()])
+            .await
+            .unwrap();
+    }
+    let ordinals: Vec<i64> = db.query(
+        "SELECT ordinal FROM lgs_assistant_version WHERE assistant_id=$1 AND version=1 ORDER BY ordinal",
+        &[&third_id],
+    ).await.unwrap().into_iter().map(|row| row.get(0)).collect();
+    assert_eq!(
+        ordinals,
+        [0, 7, 8],
+        "new C was dropped or occupied a source ordinal"
+    );
+    drop(reopened);
+
+    let after_restart = PgMeta::connect(&uri, 2).await.unwrap();
+    assert_eq!(
+        names(
+            after_restart
+                .assistant_versions(&third_id, &|_| true)
+                .await
+                .unwrap()
+                .unwrap()
+        ),
+        vec!["A", "B", "C"]
+    );
+    let mut config = ServerConfig::in_memory(GraphRegistry::new());
+    config.meta = std::sync::Arc::new(after_restart);
+    let router = quantum_agent_api::app(config).await;
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri(format!("/assistants/{third_id}/versions"))
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from("{}"))
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let body = http_body_util::BodyExt::collect(response.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    let versions: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let api_names: Vec<_> = versions
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(api_names, ["A", "B", "C"]);
 }
