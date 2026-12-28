@@ -271,6 +271,8 @@ pub trait MetaStore: Send + Sync {
     async fn assistant_get(&self, id: &str) -> DbResult<Option<Assistant>>;
     /// Store a new assistant with its versions, oldest first: a created assistant's is its
     /// current one ([`Assistant::current_version`]), a restored one's every saved version.
+    /// PostgreSQL preserves existing rows on retry and rejects an input whose equal-version
+    /// order cannot coexist with them. Restore complete history into an empty target.
     async fn assistant_create(&self, a: Assistant, versions: Vec<AssistantVersion>) -> DbResult<()>;
     /// Apply default-assistant creation and description changes as one atomic unit.
     /// A stale expected version or an occupied create ID aborts the whole batch.

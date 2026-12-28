@@ -138,7 +138,7 @@ async fn postgres_upgrade_keeps_existing_row_and_imports_duplicate_ordinals() {
     meta.assistant_create(assistant.clone(), vec![native_v2.clone(), first.clone()])
         .await
         .unwrap();
-    meta.assistant_create(assistant.clone(), vec![first.clone(), native_v2])
+    meta.assistant_create(assistant.clone(), vec![first.clone(), native_v2.clone()])
         .await
         .unwrap();
     let native_count: i64 = db
@@ -284,16 +284,48 @@ async fn postgres_upgrade_keeps_existing_row_and_imports_duplicate_ordinals() {
         2
     );
 
-    // A@0 and B@1 already occupy the first two ordinals. A changed input
-    // containing A twice must append the second A rather than lose it at B@1.
+    // A@0 and B@1 cannot become A,A,B without changing stored source order.
+    // Reject this request and roll back the assistant UPSERT with it.
+    let mut changed_current = second.clone();
+    changed_current.name = "changed-current".into();
+    assert!(
+        reopened
+            .assistant_create(
+                changed_current,
+                vec![
+                    duplicate.clone(),
+                    duplicate.clone(),
+                    later_duplicate.clone()
+                ],
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        names(
+            reopened
+                .assistant_versions(&second_id, &|_| true)
+                .await
+                .unwrap()
+                .unwrap()
+        ),
+        vec!["first", "later"]
+    );
+    assert_eq!(
+        serde_json::to_value(reopened.assistant_get(&second_id).await.unwrap().unwrap()).unwrap(),
+        serde_json::to_value(&second).unwrap(),
+        "failed history check committed the assistant UPSERT"
+    );
+
+    // A,B,A is a compatible append, and retrying it changes no rows.
     for _ in 0..2 {
         reopened
             .assistant_create(
                 second.clone(),
                 vec![
                     duplicate.clone(),
-                    duplicate.clone(),
                     later_duplicate.clone(),
+                    duplicate.clone(),
                 ],
             )
             .await
@@ -318,6 +350,23 @@ async fn postgres_upgrade_keeps_existing_row_and_imports_duplicate_ordinals() {
         serde_json::to_value(reopened.assistant_get(&second_id).await.unwrap().unwrap()).unwrap(),
         serde_json::to_value(&second).unwrap(),
         "assistant upsert committed without the requested duplicate version"
+    );
+    let mut partial_v2 = duplicate.clone();
+    partial_v2.version = 2;
+    partial_v2.name = "partial-v2".into();
+    reopened
+        .assistant_create(second.clone(), vec![partial_v2])
+        .await
+        .unwrap();
+    assert_eq!(
+        names(
+            reopened
+                .assistant_versions(&second_id, &|_| true)
+                .await
+                .unwrap()
+                .unwrap()
+        ),
+        vec!["partial-v2", "first", "later", "first"]
     );
 
     let third_id = uuid::Uuid::new_v4().to_string();

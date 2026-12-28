@@ -988,19 +988,34 @@ impl PgMeta {
         let tx = c.transaction().await?;
         let id = &a.assistant_id;
         step(&tx, ASSISTANT_UPSERT, &[id, &dumps(a)], || format!("failed to insert assistant into database: {id}")).await?;
-        let mut matching_payloads = std::collections::HashMap::<(i64, String), i64>::new();
+        let rows = step(&tx, VERSION_EXISTING_ORDER, &[id], || format!("failed to read assistant version history: {id}")).await?;
+        let mut stored = std::collections::HashMap::<i64, Vec<(i64, Value)>>::new();
+        for row in rows {
+            stored.entry(i64::from(row.get::<_, i32>(0))).or_default().push((row.get(1), row.get(2)));
+        }
+        let mut requested = std::collections::HashMap::<i64, Vec<Value>>::new();
+        let mut matching_payloads = std::collections::HashMap::<(i64, String), usize>::new();
         for v in versions {
             let payload = dumps(v);
-            let matching = matching_payloads.entry((v.version, payload.clone())).or_insert(0);
-            *matching = matching.checked_add(1).ok_or_else(|| DbError::new("assistant version occurrence exhausted", false))?;
-            let existing = step(&tx, VERSION_MATCHING_COUNT, &[id, &(v.version as i32), &payload], || format!("failed to check assistant version in database: {id}")).await?;
-            if existing[0].get::<_, i64>(0) < *matching {
-                // The assistant UPSERT holds its row lock through this transaction.
-                // Append after every existing source ordinal; never overwrite or
-                // silently discard a different row at an occupied ordinal.
-                let max = step(&tx, VERSION_MAX_ORDINAL, &[id, &(v.version as i32)], || format!("failed to find assistant version ordinal in database: {id}")).await?;
-                let ordinal = max[0].get::<_, i64>(0).checked_add(1).ok_or_else(|| DbError::new("assistant version ordinal exhausted", false))?;
+            let data: Value = serde_json::from_str(&payload).map_err(|e| DbError::new(format!("assistant version JSON invalid: {e}"), false))?;
+            requested.entry(v.version).or_default().push(data.clone());
+            let occurrence = matching_payloads.entry((v.version, payload.clone())).or_insert(0);
+            *occurrence = occurrence.checked_add(1).ok_or_else(|| DbError::new("assistant version occurrence exhausted", false))?;
+            let rows = stored.entry(v.version).or_default();
+            if rows.iter().filter(|(_, old)| *old == data).count() < *occurrence {
+                // The assistant UPSERT locks its row until commit. Append past
+                // imported source ordinals, then validate requested order.
+                let ordinal = rows.last().map_or(Some(0), |(last, _)| last.checked_add(1)).ok_or_else(|| DbError::new("assistant version ordinal exhausted", false))?;
                 step(&tx, VERSION_INSERT_NEW, &[id, &(v.version as i32), &ordinal, &payload], || format!("failed to insert assistant version into database: {id}")).await?;
+                rows.push((ordinal, data));
+            }
+        }
+        for (version, input) in requested {
+            let mut rows = stored[&version].iter();
+            for value in input {
+                if !rows.any(|(_, stored)| *stored == value) {
+                    return Err(DbError::new("assistant version history differs from stored order", false));
+                }
             }
         }
         tx.commit().await?;
@@ -1199,8 +1214,7 @@ const ASSISTANT_INSERT: &str = "INSERT INTO lgs_assistant (assistant_id, data) V
 const ASSISTANT_UPDATE: &str = "UPDATE lgs_assistant SET data = $2::text::jsonb, doc = NULL WHERE assistant_id = $1";
 const VERSION_INSERT: &str = "INSERT INTO lgs_assistant_version (assistant_id, version, data) VALUES ($1, $2, $3::text::jsonb)";
 const VERSION_INSERT_NEW: &str = "INSERT INTO lgs_assistant_version (assistant_id, version, ordinal, data) VALUES ($1, $2, $3, $4::text::jsonb)";
-const VERSION_MATCHING_COUNT: &str = "SELECT count(*) FROM lgs_assistant_version WHERE assistant_id = $1 AND version = $2 AND data = $3::text::jsonb";
-const VERSION_MAX_ORDINAL: &str = "SELECT COALESCE(MAX(ordinal), -1) FROM lgs_assistant_version WHERE assistant_id = $1 AND version = $2";
+const VERSION_EXISTING_ORDER: &str = "SELECT version, ordinal, data FROM lgs_assistant_version WHERE assistant_id = $1 ORDER BY version, ordinal";
 
 const THREAD_UPSERT: &str = "INSERT INTO lgs_thread (thread_id, data, vals) VALUES ($1, $2::text::jsonb, $3::text::jsonb)
      ON CONFLICT (thread_id) DO UPDATE SET data = EXCLUDED.data, vals = EXCLUDED.vals, doc = NULL";
