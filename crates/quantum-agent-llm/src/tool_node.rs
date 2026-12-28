@@ -567,66 +567,6 @@ fn is_list_update(c: &Command) -> bool {
     matches!(c.update.as_slice(), [(k, _)] if k == ROOT)
 }
 
-#[cfg(test)]
-mod safe_diagnostic_tests {
-    use super::*;
-
-    #[test]
-    fn command_state_shape_errors_omit_update_values() {
-        let node = ToolNode::new(Vec::new());
-        let call = ToolCall::new("sample", json!({}), "call-1");
-        let dict = Command::new(
-            vec![("messages".into(), CVal::json(json!(["private-dict-value"])))],
-            vec![],
-        );
-        let failure = node
-            .validate_command(dict, &call, InputType::List, true)
-            .unwrap_err();
-        assert_eq!(failure.kind(), "ValueError");
-        let error = failure.str_py();
-        assert!(error.contains("expects a list of messages") && error.contains("retry"));
-        assert!(!error.contains("private-dict-value"));
-
-        let list = Command::new(
-            vec![(ROOT.into(), CVal::json(json!(["private-list-value"])))],
-            vec![],
-        );
-        let failure = node
-            .validate_command(list, &call, InputType::Dict, true)
-            .unwrap_err();
-        assert_eq!(failure.kind(), "ValueError");
-        let error = failure.str_py();
-        assert!(
-            error.contains("expects a dict")
-                && error.contains("messages")
-                && error.contains("retry")
-        );
-        assert!(!error.contains("private-list-value"));
-    }
-
-    #[test]
-    fn many_result_count_error_omits_call_id() {
-        let node = ToolNode::new(Vec::new());
-        let call = ToolCall::new("sample", json!({}), "private-call-id");
-        let output = ToolOutput::Many(vec![ToolOutput::Message(messages::tool(
-            "private-output",
-            "other-call",
-            None,
-        ))]);
-        let failure = node
-            .normalize(output, &call, InputType::Dict)
-            .unwrap_err();
-        assert_eq!(failure.kind(), "ValueError");
-        let error = failure.str_py();
-        assert!(
-            error.contains("expected exactly one terminating ToolMessage")
-                && error.contains("retry")
-        );
-        assert!(!error.contains("private-call-id"));
-        assert!(!error.contains("private-output"));
-    }
-}
-
 /// `_format_output`: what a tool run reports at its end (a `ToolMessage` for plain content).
 fn formatted_output(out: &ToolOutput, tool_call_id: &str, name: &str) -> Value {
     match out {
@@ -726,4 +666,64 @@ pub fn tools_condition(messages_key: &str) -> PathFn {
         };
         Ok(vec![if messages::tool_calls(last).is_empty() { Goto::End } else { Goto::Node("tools".into()) }])
     })
+}
+
+#[cfg(test)]
+mod safe_diagnostic_tests {
+    use super::*;
+
+    #[test]
+    fn command_state_shape_errors_omit_update_values() {
+        let node = ToolNode::new(Vec::new());
+        let call = ToolCall::new("sample", json!({}), "call-1");
+        let dict = Command::new(
+            vec![("messages".into(), CVal::json(json!(["private-dict-value"])))],
+            vec![],
+        );
+        let failure = node
+            .validate_command(dict, &call, InputType::List, true)
+            .unwrap_err();
+        assert_eq!(failure.kind(), "ValueError");
+        let error = failure.str_py();
+        assert!(error.contains("expects a list of messages") && error.contains("retry"));
+        assert!(!error.contains("private-dict-value"));
+
+        let list = Command::new(
+            vec![(ROOT.into(), CVal::json(json!(["private-list-value"])))],
+            vec![],
+        );
+        let failure = node
+            .validate_command(list, &call, InputType::Dict, true)
+            .unwrap_err();
+        assert_eq!(failure.kind(), "ValueError");
+        let error = failure.str_py();
+        assert!(
+            error.contains("expects a dict")
+                && error.contains("messages")
+                && error.contains("retry")
+        );
+        assert!(!error.contains("private-list-value"));
+    }
+
+    #[test]
+    fn many_result_count_error_omits_call_id() {
+        let node = ToolNode::new(Vec::new());
+        let call = ToolCall::new("sample", json!({}), "private-call-id");
+        let output = ToolOutput::Many(vec![ToolOutput::Message(messages::tool(
+            "private-output",
+            "other-call",
+            None,
+        ))]);
+        let failure = node
+            .normalize(output, &call, InputType::Dict)
+            .unwrap_err();
+        assert_eq!(failure.kind(), "ValueError");
+        let error = failure.str_py();
+        assert!(
+            error.contains("expected exactly one terminating ToolMessage")
+                && error.contains("retry")
+        );
+        assert!(!error.contains("private-call-id"));
+        assert!(!error.contains("private-output"));
+    }
 }
