@@ -50,6 +50,9 @@ if [ "$SERVICES" = 1 ] && want test; then
   export LG_STORE_AUTH_PG_URI=postgresql://postgres@127.0.0.1:$pg_port/lgstoreauth
   export LG_PG_SHALLOW_URI=postgresql://postgres@127.0.0.1:$pg_port/lgshallow
   export LG_REDIS_URI=redis://127.0.0.1:$redis_port/2
+  # The disposable cron provenance test needs a host-side key. This value is
+  # synthetic and is used only with the disposable service databases.
+  export QUANTUM_CRON_AUTH_KEY_HEX=${QUANTUM_CRON_AUTH_KEY_HEX:-cc0a1b8ef90f2db31b20a13bcc71b2d4e8f678306f039d22b19f6858ac10ee01}
   echo "services: postgres 127.0.0.1:$pg_port, redis 127.0.0.1:$redis_port"
 fi
 
