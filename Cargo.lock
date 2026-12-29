@@ -2298,6 +2298,7 @@ name = "quantum-agent-checkpoint-postgres"
 version = "0.0.5"
 dependencies = [
  "futures",
+ "hmac",
  "indexmap",
  "postgres_array",
  "quantum-agent-checkpoint",
