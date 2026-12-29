@@ -1,6 +1,6 @@
 //! Run with LG_PG_URI and a per-test QUANTUM_ASSISTANT_JOURNAL_KEY_HEX.
 
-use quantum_agent_api::meta::MetaStore;
+use quantum_agent_api::meta::{DefaultAssistantChange, MetaStore};
 use quantum_agent_api::pg::PgMeta;
 use quantum_agent_api::state::new_assistant;
 use serde_json::json;
@@ -77,6 +77,27 @@ async fn authenticated_journal_rejects_spoofed_sql_cause() {
         None,
     );
     meta.assistant_create(created.clone(), vec![created.current_version()])
+        .await
+        .unwrap();
+    meta.assistant_update(&imported.assistant_id, &mut |assistant| {
+        assistant.name = "updated".into();
+        true
+    })
+    .await
+    .unwrap();
+    meta.assistant_set_latest(&imported.assistant_id, 1, &|_| true)
+        .await
+        .unwrap();
+    let default = new_assistant(
+        uuid::Uuid::new_v4().to_string(),
+        "graph".into(),
+        json!({}),
+        json!({}),
+        Default::default(),
+        "default".into(),
+        None,
+    );
+    meta.assistant_apply_batch(vec![DefaultAssistantChange::Create(Box::new(default))])
         .await
         .unwrap();
     meta.assistant_delete(&created.assistant_id).await.unwrap();
