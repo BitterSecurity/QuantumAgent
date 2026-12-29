@@ -21,6 +21,9 @@ use crate::jsonfmt::dumps;
 use crate::meta::{AssistantQuery, Claim, DbError, DbResult, DefaultAssistantChange, During, MetaStore, Modify, ModifyIf, SetLatest, ThreadQuery, Visible};
 use crate::model::{Assistant, AssistantVersion, Cron, Run, RunStatus, Thread};
 
+#[path = "pg/assistant_journal.rs"]
+mod assistant_journal;
+
 macro_rules! thread_rec {
     () => {
         "COALESCE(doc, (CASE WHEN vals IS NULL THEN data ELSE data || jsonb_build_object('values', vals) END)::json)"
@@ -986,6 +989,7 @@ impl PgMeta {
     async fn assistant_create_once(&self, a: &Assistant, versions: &[AssistantVersion]) -> DbResult<()> {
         let mut c = self.acquire().await?;
         let tx = c.transaction().await?;
+        assistant_journal::label(&tx, "api_create").await?;
         let id = &a.assistant_id;
         step(&tx, ASSISTANT_UPSERT, &[id, &dumps(a)], || format!("failed to insert assistant into database: {id}")).await?;
         // The preflight read is part of version creation; keep the upstream
@@ -1024,11 +1028,24 @@ impl PgMeta {
         Ok(())
     }
 
+    async fn assistant_delete_once(&self, id: &str) -> DbResult<bool> {
+        let mut c = self.acquire().await?;
+        let tx = c.transaction().await?;
+        assistant_journal::label(&tx, "api_delete").await?;
+        let deleted = tx
+            .execute("DELETE FROM lgs_assistant WHERE assistant_id = $1", &[&id])
+            .await?
+            > 0;
+        tx.commit().await?;
+        Ok(deleted)
+    }
+
     /// As the reference's patch: the record locked, the highest version read, the new version
     /// inserted, the record updated.
     async fn assistant_update_once(&self, id: &str, f: ModifyIf<'_, Assistant>) -> DbResult<Option<Assistant>> {
         let mut c = self.acquire().await?;
         let tx = c.transaction().await?;
+        assistant_journal::label(&tx, "api_update").await?;
         let row = step(&tx, "SELECT COALESCE(doc, data::json) FROM lgs_assistant WHERE assistant_id = $1 FOR UPDATE", &[&id], || format!("failed to get assistant {id}")).await?.pop();
         let Some(mut a) = row.and_then(|r| from_json::<Assistant>(r.get(0))) else { return Ok(None) };
         if !f(&mut a) {
@@ -1048,6 +1065,7 @@ impl PgMeta {
     async fn assistant_set_latest_once(&self, id: &str, version: i64, visible: Visible<'_, Assistant>) -> DbResult<SetLatest> {
         let mut c = self.acquire().await?;
         let tx = c.transaction().await?;
+        assistant_journal::label(&tx, "api_set_latest").await?;
         let rows = step(
             &tx,
             "SELECT COALESCE(a.doc, a.data::json),
@@ -1371,6 +1389,7 @@ impl MetaStore for PgMeta {
     async fn assistant_apply_batch(&self, changes: Vec<DefaultAssistantChange>) -> DbResult<()> {
         let mut client = self.acquire().await?;
         let tx = client.transaction().await?;
+        assistant_journal::label(&tx, "api_activation").await?;
         for change in changes {
             match change {
                 DefaultAssistantChange::Create(assistant) => {
@@ -1430,7 +1449,7 @@ impl MetaStore for PgMeta {
     }
 
     async fn assistant_delete(&self, id: &str) -> DbResult<bool> {
-        self.delete("DELETE FROM lgs_assistant WHERE assistant_id = $1", id).await
+        retrying!("assistant_delete", self.assistant_delete_once(id).await)
     }
 
     async fn assistant_list(&self) -> DbResult<Vec<Assistant>> {
