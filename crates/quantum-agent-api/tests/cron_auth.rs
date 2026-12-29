@@ -89,6 +89,36 @@ async fn cron_import_and_api_writes_are_authenticated() {
     );
     meta.verify_cron_auth(&source).await.unwrap();
 
+    let cascading_id = uuid::Uuid::new_v4().to_string();
+    let cascading_assistant = new_assistant(
+        cascading_id.clone(),
+        "graph".into(),
+        json!({}),
+        json!({}),
+        Default::default(),
+        "cascade test".into(),
+        None,
+    );
+    meta.assistant_create(
+        cascading_assistant.clone(),
+        vec![cascading_assistant.current_version()],
+    )
+    .await
+    .unwrap();
+    let mut cascading_cron = cron.clone();
+    cascading_cron.cron_id = uuid::Uuid::new_v4().to_string();
+    cascading_cron.assistant_id = cascading_id.clone();
+    meta.cron_put(cascading_cron.clone()).await.unwrap();
+    meta.verify_cron_auth(&source).await.unwrap();
+    assert!(meta.assistant_delete(&cascading_id).await.unwrap());
+    assert!(
+        meta.cron_get(&cascading_cron.cron_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    meta.verify_cron_auth(&source).await.unwrap();
+
     // A new API client can load and check the persisted seal.
     drop(direct);
     drop(meta);
