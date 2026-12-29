@@ -23,6 +23,8 @@ use crate::model::{Assistant, AssistantVersion, Cron, Run, RunStatus, Thread};
 
 #[path = "pg/assistant_journal.rs"]
 mod assistant_journal;
+#[path = "pg/cron_auth.rs"]
+mod cron_auth;
 
 macro_rules! thread_rec {
     () => {
@@ -1033,11 +1035,13 @@ impl PgMeta {
         let mut c = self.acquire().await?;
         let tx = c.transaction().await?;
         assistant_journal::label(&tx, "api_delete").await?;
+        let cron_auth = cron_auth::before_write(&tx).await?;
         let deleted = tx
             .execute("DELETE FROM lgs_assistant WHERE assistant_id = $1", &[&id])
             .await?
             > 0;
         assistant_journal::sign(&tx).await?;
+        cron_auth::after_write(&tx, cron_auth).await?;
         tx.commit().await?;
         Ok(deleted)
     }
@@ -1497,7 +1501,22 @@ impl MetaStore for PgMeta {
     }
 
     async fn thread_delete(&self, id: &str) -> DbResult<bool> {
-        self.delete("DELETE FROM lgs_thread WHERE thread_id = $1", id).await
+        retrying!(
+            "thread_delete",
+            async {
+                let mut c = self.acquire().await?;
+                let tx = c.transaction().await?;
+                let active = cron_auth::before_write(&tx).await?;
+                let deleted = tx
+                    .execute("DELETE FROM lgs_thread WHERE thread_id = $1", &[&id])
+                    .await?
+                    > 0;
+                cron_auth::after_write(&tx, active).await?;
+                tx.commit().await?;
+                Ok::<_, DbError>(deleted)
+            }
+            .await
+        )
     }
 
     async fn thread_copy_with_checkpoints(&self, saver: &quantum_agent::checkpoint::base::Saver, source: &str, t: Thread) -> DbResult<bool> {
@@ -1518,22 +1537,46 @@ impl MetaStore for PgMeta {
         .during(|| format!("failed to copy thread {source}"))
     }
 
-    async fn thread_delete_with_checkpoints(&self, saver: &quantum_agent::checkpoint::base::Saver, id: &str) -> DbResult<Option<Vec<String>>> {
+    async fn thread_delete_with_checkpoints(
+        &self,
+        saver: &quantum_agent::checkpoint::base::Saver,
+        id: &str,
+    ) -> DbResult<Option<Vec<String>>> {
         if !self.holds_checkpoints_of(saver) {
             return Ok(None);
         }
         let mut runs_deleted_across_attempts: Vec<String> = Vec::new();
-        retrying!("thread_delete", async {
-            let mut c = self.acquire().await?;
-            let tx = c.transaction().await?;
-            step(&tx, "DELETE FROM lgs_thread WHERE thread_id = $1", &[&id], || format!("failed to delete thread {id}")).await?;
-            let deleted = step(&tx, "DELETE FROM lgs_run WHERE thread_id = $1 RETURNING run_id", &[&id], || format!("failed to delete runs for thread {id}")).await?;
-            runs_deleted_across_attempts.extend(deleted.iter().map(|r| r.get::<_, String>(0)));
-            step(&tx, DELETE_CHECKPOINTS, &[&id], || format!("failed to delete checkpoints for thread {id}")).await?;
-            tx.commit().await?;
-            Ok::<_, DbError>(())
-        }
-        .await)
+        retrying!(
+            "thread_delete",
+            async {
+                let mut c = self.acquire().await?;
+                let tx = c.transaction().await?;
+                let active = cron_auth::before_write(&tx).await?;
+                step(
+                    &tx,
+                    "DELETE FROM lgs_thread WHERE thread_id = $1",
+                    &[&id],
+                    || format!("failed to delete thread {id}"),
+                )
+                .await?;
+                let deleted = step(
+                    &tx,
+                    "DELETE FROM lgs_run WHERE thread_id = $1 RETURNING run_id",
+                    &[&id],
+                    || format!("failed to delete runs for thread {id}"),
+                )
+                .await?;
+                runs_deleted_across_attempts.extend(deleted.iter().map(|r| r.get::<_, String>(0)));
+                step(&tx, DELETE_CHECKPOINTS, &[&id], || {
+                    format!("failed to delete checkpoints for thread {id}")
+                })
+                .await?;
+                cron_auth::after_write(&tx, active).await?;
+                tx.commit().await?;
+                Ok::<_, DbError>(())
+            }
+            .await
+        )
         .during(|| format!("failed to delete thread {id}"))?;
         Ok(Some(runs_deleted_across_attempts))
     }
@@ -1638,12 +1681,23 @@ impl MetaStore for PgMeta {
     }
 
     async fn cron_put(&self, c: Cron) -> DbResult<()> {
-        self.exec(
-            CRON_UPSERT,
-            &[&c.cron_id, &dumps(&c), &c.assistant_id, &c.thread_id],
+        retrying!(
+            "cron_put",
+            async {
+                let mut conn = self.acquire().await?;
+                let tx = conn.transaction().await?;
+                let active = cron_auth::before_write(&tx).await?;
+                tx.execute(
+                    CRON_UPSERT,
+                    &[&c.cron_id, &dumps(&c), &c.assistant_id, &c.thread_id],
+                )
+                .await?;
+                cron_auth::after_write(&tx, active).await?;
+                tx.commit().await?;
+                Ok::<_, DbError>(())
+            }
+            .await
         )
-        .await
-        .map(drop)
     }
 
     async fn cron_insert(&self, c: Cron) -> DbResult<bool> {
@@ -1652,13 +1706,19 @@ impl MetaStore for PgMeta {
         retrying!(
             "cron_insert",
             async {
-                let conn = self.acquire().await?;
-                let st = conn.prepare_cached(sql).await?;
-                match conn
+                let mut conn = self.acquire().await?;
+                let tx = conn.transaction().await?;
+                let active = cron_auth::before_write(&tx).await?;
+                let st = tx.prepare_cached(sql).await?;
+                match tx
                     .execute(&st, &[&c.cron_id, &data, &c.assistant_id, &c.thread_id])
                     .await
                 {
-                    Ok(_) => Ok(true),
+                    Ok(_) => {
+                        cron_auth::after_write(&tx, active).await?;
+                        tx.commit().await?;
+                        Ok(true)
+                    }
                     Err(e)
                         if e.code()
                             == Some(&tokio_postgres::error::SqlState::FOREIGN_KEY_VIOLATION) =>
@@ -1673,25 +1733,41 @@ impl MetaStore for PgMeta {
     }
 
     async fn cron_modify(&self, id: &str, f: Modify<'_, Cron>) -> DbResult<Option<Cron>> {
-        self.modify(
-            "SELECT COALESCE(doc, data::json) FROM lgs_cron WHERE cron_id = $1 FOR UPDATE",
-            id,
-            f,
-            |tx, c: &Cron| {
-                Box::pin(async move {
-                    tx.execute(
-                        &tx.prepare_cached(CRON_UPSERT).await?,
-                        &[&c.cron_id, &dumps(c), &c.assistant_id, &c.thread_id],
-                    )
-                    .await
-                })
-            },
-        )
-        .await
+        retrying!("cron_modify", async {
+            let mut conn = self.acquire().await?;
+            let tx = conn.transaction().await?;
+            let active = cron_auth::before_write(&tx).await?;
+            let row = tx.query_opt(
+                "SELECT COALESCE(doc, data::json) FROM lgs_cron WHERE cron_id = $1 FOR UPDATE", &[&id],
+            ).await?;
+            let Some(mut cron) = row.and_then(|row| from_json::<Cron>(row.get(0))) else {
+                return Ok::<_, DbError>(None);
+            };
+            f(&mut cron);
+            tx.execute(CRON_UPSERT, &[&cron.cron_id, &dumps(&cron), &cron.assistant_id, &cron.thread_id]).await?;
+            cron_auth::after_write(&tx, active).await?;
+            tx.commit().await?;
+            Ok::<_, DbError>(Some(cron))
+        }.await)
     }
 
     async fn cron_delete(&self, id: &str) -> DbResult<bool> {
-        self.delete("DELETE FROM lgs_cron WHERE cron_id = $1", id).await
+        retrying!(
+            "cron_delete",
+            async {
+                let mut conn = self.acquire().await?;
+                let tx = conn.transaction().await?;
+                let active = cron_auth::before_write(&tx).await?;
+                let deleted = tx
+                    .execute("DELETE FROM lgs_cron WHERE cron_id = $1", &[&id])
+                    .await?
+                    > 0;
+                cron_auth::after_write(&tx, active).await?;
+                tx.commit().await?;
+                Ok::<_, DbError>(deleted)
+            }
+            .await
+        )
     }
 
     async fn cron_list(&self) -> DbResult<Vec<Cron>> {
@@ -1802,13 +1878,18 @@ impl MetaStore for PgMeta {
     }
 
     async fn cron_claim(&self, id: &str, due: &str, next: &str) -> DbResult<bool> {
-        let n = self
-            .exec(
+        retrying!("cron_claim", async {
+            let mut conn = self.acquire().await?;
+            let tx = conn.transaction().await?;
+            let active = cron_auth::before_write(&tx).await?;
+            let changed = tx.execute(
                 "UPDATE lgs_cron SET data = jsonb_set(data, '{next_run_date}', to_jsonb($3::text)), doc = NULL WHERE cron_id = $1 AND data->>'next_run_date' = $2",
                 &[&id, &due, &next],
-            )
-            .await?;
-        Ok(n == 1)
+            ).await?;
+            cron_auth::after_write(&tx, active).await?;
+            tx.commit().await?;
+            Ok::<_, DbError>(changed == 1)
+        }.await)
     }
 
     async fn run_claim(&self, run: &Run, owner: &str, lease_secs: f64) -> DbResult<Claim> {
