@@ -68,7 +68,7 @@ async fn cron_import_and_api_writes_are_authenticated() {
         .await
         .unwrap();
     let source = "a".repeat(64);
-    meta.seal_cron_import(&source, &[cron.clone()])
+    meta.seal_cron_import(&source, std::slice::from_ref(&cron))
         .await
         .unwrap();
     meta.verify_cron_auth(&source).await.unwrap();
