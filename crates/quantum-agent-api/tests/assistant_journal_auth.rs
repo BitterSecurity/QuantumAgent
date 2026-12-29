@@ -76,6 +76,43 @@ async fn authenticated_journal_rejects_spoofed_sql_cause() {
         "created".into(),
         None,
     );
+    // A different runtime key has the same effect as a mismatched key
+    // binding. Refuse the API write and leave both rows and journal intact.
+    let original_proof: Vec<u8> = direct
+        .query_one(
+            "SELECT auth_key_mac FROM lgs_assistant_mutation_state WHERE id=1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    direct.execute("UPDATE lgs_assistant_mutation_state SET auth_key_mac=decode(repeat('00', 32), 'hex') WHERE id=1", &[]).await.unwrap();
+    assert!(
+        meta.assistant_create(created.clone(), vec![created.current_version()])
+            .await
+            .is_err()
+    );
+    let absent: i64 = direct
+        .query_one(
+            "SELECT count(*) FROM lgs_assistant WHERE assistant_id=$1",
+            &[&created.assistant_id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(absent, 0);
+    assert!(
+        meta.verify_assistant_import_anchor_authenticated(&source)
+            .await
+            .is_err()
+    );
+    direct
+        .execute(
+            "UPDATE lgs_assistant_mutation_state SET auth_key_mac=$1 WHERE id=1",
+            &[&original_proof],
+        )
+        .await
+        .unwrap();
     meta.assistant_create(created.clone(), vec![created.current_version()])
         .await
         .unwrap();
