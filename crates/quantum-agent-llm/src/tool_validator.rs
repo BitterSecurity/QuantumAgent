@@ -18,9 +18,9 @@ use quantum_agent::runtime::NodeCtx;
 /// `format_error(errors, call, schema) -> content`.
 pub type FormatError = Arc<dyn Fn(&[FieldError], &ToolCall, &Value) -> String + Send + Sync>;
 
-/// `_default_format_error`: `repr(ValidationError)` and a request to fix it.
+/// `_default_format_error`: a value-free validation summary and a request to fix it.
 pub fn default_format_error(errors: &[FieldError], _call: &ToolCall, schema: &Value) -> String {
-    format!("{}\n\nRespond after fixing all validation errors.", schema::format_validation_error(schema::title(schema), errors))
+    schema::format_validation_error(schema::title(schema), errors)
 }
 
 /// `ValidationNode(schemas, format_error=…)`: `schemas` maps a tool name to its object schema

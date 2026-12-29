@@ -1,10 +1,10 @@
 //! Tool-argument validation against a JSON schema, with pydantic v2's lax-mode coercions and
-//! error texts (what upstream gets from a tool's pydantic `args_schema`).
+//! validation errors (what upstream gets from a tool's pydantic `args_schema`).
 //!
 //! Approach: a small built-in validator instead of a JSON-schema crate. Upstream validation is
 //! pydantic, which coerces (`"5"` → 5 for an integer, `1` → `1.0` for a number, `"yes"` → true),
-//! fills defaults, drops unknown keys, and reports errors in its own format; the model reads
-//! those messages, so they are part of the behavior. The subset covers what tool schemas use:
+//! fills defaults, and drops unknown keys. Diagnostics keep field paths and expected shapes
+//! without echoing input values. The subset covers what tool schemas use:
 //! `type` (integer, number, string, boolean, array, object, null; or a list of types),
 //! `properties`, `required`, `default`, `items`, `enum`, numeric bounds (`minimum`,
 //! `exclusiveMinimum`, `maximum`, `exclusiveMaximum`), nested objects, no `type` (any),
@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 
 use quantum_agent::pycompat::{py_repr, py_type_name};
 
-/// pydantic version in error URLs (upstream environment: pydantic 2.14).
+/// Pydantic version used by the original diagnostic links; retained for API compatibility.
 pub const PYDANTIC_URL_VERSION: &str = "2.14";
 
 /// One validation error (`pydantic_core.ErrorDetails`).
@@ -48,26 +48,47 @@ impl FieldError {
     }
 }
 
-/// `str(ValidationError)`: `"N validation error(s) for Title"`, then per error its location,
-/// message, `[type=…, input_value=…, input_type=…]` and the docs URL.
+/// A validation summary with field paths, expected shapes, and error kinds, without input values.
 pub fn format_validation_error(title: &str, errors: &[FieldError]) -> String {
     let n = errors.len();
-    let mut s = format!("{n} validation error{} for {title}", if n == 1 { "" } else { "s" });
+    let mut s = format!(
+        "{n} validation error{} for {title}",
+        if n == 1 { "" } else { "s" }
+    );
     for e in errors {
-        if !e.loc.is_empty() {
-            s.push('\n');
-            s.push_str(&e.loc_str());
-        }
+        let path = if e.loc.is_empty() {
+            "arguments".into()
+        } else {
+            e.loc_str()
+        };
         s.push_str(&format!(
-            "\n  {} [type={}, input_value={}, input_type={}]\n    For further information visit https://errors.pydantic.dev/{PYDANTIC_URL_VERSION}/v/{}",
-            e.msg,
+            "\n{path}\n  Expected {} [type={}, input_type={}]",
+            expected_shape(e.kind),
             e.kind,
-            py_repr(&e.input),
             py_type_name(&e.input),
-            e.kind
         ));
     }
+    s.push_str("\nCheck each listed field's type, enum choices, or bound in the tool schema; correct the arguments, then retry.");
     s
+}
+
+fn expected_shape(kind: &str) -> &'static str {
+    match kind {
+        "missing" => "a required field",
+        "model_type" | "dict_type" => "an object",
+        "int_type" | "int_parsing" | "int_from_float" => "an integer",
+        "float_type" | "float_parsing" => "a number",
+        "string_type" => "a string",
+        "bool_type" | "bool_parsing" => "a boolean",
+        "list_type" => "a list",
+        "none_required" => "null",
+        "enum" => "a value from the field's enum choices in the tool schema",
+        "greater_than" => "a number above the schema's exclusive lower bound",
+        "greater_than_equal" => "a number at or above the schema's lower bound",
+        "less_than" => "a number below the schema's exclusive upper bound",
+        "less_than_equal" => "a number at or below the schema's upper bound",
+        _ => "a value matching the schema",
+    }
 }
 
 /// The schema's `title` (pydantic: the model name).
@@ -384,8 +405,26 @@ mod tests {
         let e = validate(&pt(), &json!({"b": 3})).unwrap_err();
         assert_eq!(
             format_validation_error("Pt", &e),
-            "2 validation errors for Pt\na\n  Field required [type=missing, input_value={'b': 3}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.14/v/missing\nb\n  Input should be a valid string [type=string_type, input_value=3, input_type=int]\n    For further information visit https://errors.pydantic.dev/2.14/v/string_type"
+            "2 validation errors for Pt\na\n  Expected a required field [type=missing, input_type=dict]\nb\n  Expected a string [type=string_type, input_type=int]\nCheck each listed field's type, enum choices, or bound in the tool schema; correct the arguments, then retry."
         );
+    }
+
+    #[test]
+    fn validation_diagnostic_keeps_shape_without_input_values() {
+        let schema = json!({"title": "Safe", "type": "object", "properties": {
+            "count": {"type": "integer"},
+            "mode": {"enum": ["private-allowed-value"]}
+        }});
+        let errors = validate(
+            &schema,
+            &json!({"count": "private-input-value", "mode": "wrong"}),
+        )
+        .unwrap_err();
+        let diagnostic = format_validation_error("Safe", &errors);
+        assert!(diagnostic.contains("count") && diagnostic.contains("int_parsing"));
+        assert!(diagnostic.contains("mode") && diagnostic.contains("enum"));
+        assert!(!diagnostic.contains("private-input-value"));
+        assert!(!diagnostic.contains("private-allowed-value"));
     }
 
     #[test]
@@ -401,7 +440,7 @@ mod tests {
         let e = validate(&s, &json!({"max_count": 0})).unwrap_err();
         assert_eq!(
             format_validation_error("GrepSchema", &e),
-            "1 validation error for GrepSchema\nmax_count\n  Input should be greater than 0 [type=greater_than, input_value=0, input_type=int]\n    For further information visit https://errors.pydantic.dev/2.14/v/greater_than"
+            "1 validation error for GrepSchema\nmax_count\n  Expected a number above the schema's exclusive lower bound [type=greater_than, input_type=int]\nCheck each listed field's type, enum choices, or bound in the tool schema; correct the arguments, then retry."
         );
         let e = validate(&s, &json!({"limit": 0.25})).unwrap_err();
         let msg = "Input should be greater than or equal to 0.5";
