@@ -224,7 +224,8 @@ pub(super) async fn seal(c: &Client, source_hex: &str) -> Result<(), Error> {
 }
 
 /// Verify the full chain, including the key binding, in the caller's snapshot.
-pub(super) async fn verify(tx: &Transaction<'_>) -> Result<(), Error> {
+pub(super) async fn verify(tx: &Transaction<'_>, source_hex: &str) -> Result<(), Error> {
+    let expected_source = decode_hex(source_hex)?;
     let row = tx
         .query_one(
             "SELECT event_count, auth_format, auth_event_count, auth_last_event_id,
@@ -252,7 +253,7 @@ pub(super) async fn verify(tx: &Transaction<'_>) -> Result<(), Error> {
         .get::<_, Option<Vec<u8>>>(6)
         .ok_or_else(|| invalid("Store journal source binding is missing"))?;
     let key = key()?;
-    if source.len() != 32 || installed != proof(&key, &source) {
+    if source != expected_source || installed != proof(&key, &source) {
         return Err(invalid("Store journal signing key does not match the seal"));
     }
     let events = tx

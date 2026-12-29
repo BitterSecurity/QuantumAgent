@@ -51,31 +51,55 @@ async fn authenticated_store_rejects_same_credential_spoof() {
         .seal_mutation_journal_authenticated(SOURCE)
         .await
         .unwrap();
-    store.verify_mutation_journal_authenticated().await.unwrap();
+    store
+        .verify_mutation_journal_authenticated(SOURCE)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .verify_mutation_journal_authenticated(OTHER_KEY)
+            .await
+            .is_err()
+    );
     store.batch(vec![put("api", "one")]).await.unwrap();
-    store.verify_mutation_journal_authenticated().await.unwrap();
+    store
+        .verify_mutation_journal_authenticated(SOURCE)
+        .await
+        .unwrap();
     let seoul_uri = format!("{uri}?options=-c%20TimeZone%3DAsia%2FSeoul");
     let seoul = PostgresStore::connect(&seoul_uri, 1, None, VectorOptions::default(), None)
         .await
         .unwrap();
     seoul.setup(None).await.unwrap();
-    seoul.verify_mutation_journal_authenticated().await.unwrap();
+    seoul
+        .verify_mutation_journal_authenticated(SOURCE)
+        .await
+        .unwrap();
     drop(seoul);
     drop(store);
     let store = PostgresStore::connect(&uri, 4, None, VectorOptions::default(), None)
         .await
         .unwrap();
     store.setup(None).await.unwrap();
-    store.verify_mutation_journal_authenticated().await.unwrap();
+    store
+        .verify_mutation_journal_authenticated(SOURCE)
+        .await
+        .unwrap();
     let (left, right) = tokio::join!(
         store.batch(vec![put("concurrent-left", "x")]),
         store.batch(vec![put("concurrent-right", "y")]),
     );
     left.unwrap();
     right.unwrap();
-    store.verify_mutation_journal_authenticated().await.unwrap();
+    store
+        .verify_mutation_journal_authenticated(SOURCE)
+        .await
+        .unwrap();
     assert_eq!(store.sweep_ttl().await.unwrap(), 1);
-    store.verify_mutation_journal_authenticated().await.unwrap();
+    store
+        .verify_mutation_journal_authenticated(SOURCE)
+        .await
+        .unwrap();
     store
         .batch(vec![
             put("api", "two"),
@@ -87,13 +111,24 @@ async fn authenticated_store_rejects_same_credential_spoof() {
         ])
         .await
         .unwrap();
-    store.verify_mutation_journal_authenticated().await.unwrap();
+    store
+        .verify_mutation_journal_authenticated(SOURCE)
+        .await
+        .unwrap();
 
     unsafe { std::env::set_var("QUANTUM_STORE_JOURNAL_KEY_HEX", OTHER_KEY) };
     assert!(store.batch(vec![put("wrong-key", "x")]).await.is_err());
-    assert!(store.verify_mutation_journal_authenticated().await.is_err());
+    assert!(
+        store
+            .verify_mutation_journal_authenticated(SOURCE)
+            .await
+            .is_err()
+    );
     unsafe { std::env::set_var("QUANTUM_STORE_JOURNAL_KEY_HEX", KEY) };
-    store.verify_mutation_journal_authenticated().await.unwrap();
+    store
+        .verify_mutation_journal_authenticated(SOURCE)
+        .await
+        .unwrap();
 
     sql.batch_execute(
         "BEGIN; SET LOCAL quantum.store_mutation_cause = 'api_batch';
@@ -103,7 +138,12 @@ async fn authenticated_store_rejects_same_credential_spoof() {
     .unwrap();
     // The legacy consistency check accepts a forged cause. The signed check does not.
     store.verify_mutation_journal().await.unwrap();
-    assert!(store.verify_mutation_journal_authenticated().await.is_err());
+    assert!(
+        store
+            .verify_mutation_journal_authenticated(SOURCE)
+            .await
+            .is_err()
+    );
     assert!(store.batch(vec![put("after-spoof", "x")]).await.is_err());
     let still_absent: i64 = sql
         .query_one("SELECT count(*) FROM store WHERE key = 'after-spoof'", &[])
@@ -117,5 +157,10 @@ async fn authenticated_store_rejects_same_credential_spoof() {
     )
     .await
     .unwrap();
-    assert!(store.verify_mutation_journal_authenticated().await.is_err());
+    assert!(
+        store
+            .verify_mutation_journal_authenticated(SOURCE)
+            .await
+            .is_err()
+    );
 }

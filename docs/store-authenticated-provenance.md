@@ -27,8 +27,8 @@ matching key, and signs its own events before commit. A failed check rolls the
 mutation back. Concurrent Store batches serialize at this lock. The event
 chain is streamed during sealing and verification to bound client memory.
 
-The release-facing check is `verify_mutation_journal_authenticated`, used with
-the independently verified source receipt in a stopped-runtime snapshot. It
+The release-facing check is `verify_mutation_journal_authenticated`, passed the
+independently verified source receipt digest in a stopped-runtime snapshot. It
 checks live rows and the signed chain in one repeatable-read transaction.
 The unsigned verifier must never be reported as equivalent. The consumer must
 reject a missing, invalid, or changed key; key loss requires an independently

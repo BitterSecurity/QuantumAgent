@@ -788,7 +788,7 @@ impl PostgresStore {
 
     /// Check the live Store and its signed mutation chain in one read-only snapshot.
     /// This does not detect rollback of the entire database to an older valid copy.
-    pub async fn verify_mutation_journal_authenticated(&self) -> Result<(), Error> {
+    pub async fn verify_mutation_journal_authenticated(&self, source_digest_hex: &str) -> Result<(), Error> {
         let (mut client, connection) = {
             #[cfg(feature = "tls")]
             {
@@ -808,7 +808,7 @@ impl PostgresStore {
             .await
             .map_err(pg)?;
         verify_journal_snapshot(&tx).await?;
-        auth::verify(&tx).await?;
+        auth::verify(&tx, source_digest_hex).await?;
         tx.commit().await.map_err(pg)
     }
 
