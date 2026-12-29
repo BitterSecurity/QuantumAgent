@@ -38,6 +38,11 @@ A host that can read the key can forge a chain. The journal copies full Item
 rows, so PostgreSQL access, backup, and retention policies must protect those
 rows. Pruning requires a separately authenticated checkpoint format.
 
+`tools/check.sh --services` provisions a separate `lgstoreauth` database and
+sets `LG_STORE_AUTH_PG_URI`, so CI runs this test against PostgreSQL instead of
+silently skipping it. Manual `tools/check.sh --only test` runs must supply that
+URI alongside the existing service URIs.
+
 The framework's disposable PostgreSQL test covers a nonempty import, API
 put/update and mixed batch, concurrent batches, TTL sweep, reconnect, two
 server timezones, wrong-key rejection, and a same-credential direct SQL cause

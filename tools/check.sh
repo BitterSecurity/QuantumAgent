@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 usage() {
   echo "usage: tools/check.sh [--services] [--only step,step]"
   echo "steps: fmt build test clippy doc features sdk-matrix sdk-contracts sdk-inventory sdk-reference layers naming templates examples deny release audit"
-  echo "--services starts disposable Postgres and Redis containers; otherwise set LG_PG_URI, LG_STORE_PG_URI, LG_PG_SHALLOW_URI, LG_REDIS_URI"
+  echo "--services starts disposable Postgres and Redis containers; otherwise set LG_PG_URI, LG_STORE_PG_URI, LG_STORE_AUTH_PG_URI, LG_PG_SHALLOW_URI, LG_REDIS_URI"
 }
 
 SERVICES=0
@@ -44,9 +44,10 @@ if [ "$SERVICES" = 1 ] && want test; then
   }
   pg_port=$(start pg 5432 "ready to accept connections" 2 -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=lgtest pgvector/pgvector:pg18 -c max_connections=500)
   redis_port=$(start redis 6379 "Ready to accept connections" 1 redis:7)
-  for db in lgstore lgshallow; do docker exec "$run_id-pg" psql -qU postgres -c "CREATE DATABASE $db" >/dev/null; done
+  for db in lgstore lgstoreauth lgshallow; do docker exec "$run_id-pg" psql -qU postgres -c "CREATE DATABASE $db" >/dev/null; done
   export LG_PG_URI=postgresql://postgres@127.0.0.1:$pg_port/lgtest
   export LG_STORE_PG_URI=postgresql://postgres@127.0.0.1:$pg_port/lgstore
+  export LG_STORE_AUTH_PG_URI=postgresql://postgres@127.0.0.1:$pg_port/lgstoreauth
   export LG_PG_SHALLOW_URI=postgresql://postgres@127.0.0.1:$pg_port/lgshallow
   export LG_REDIS_URI=redis://127.0.0.1:$redis_port/2
   echo "services: postgres 127.0.0.1:$pg_port, redis 127.0.0.1:$redis_port"
@@ -64,7 +65,7 @@ fi
 
 if want test; then
   step test
-  for v in LG_PG_URI LG_STORE_PG_URI LG_PG_SHALLOW_URI LG_REDIS_URI; do
+  for v in LG_PG_URI LG_STORE_PG_URI LG_STORE_AUTH_PG_URI LG_PG_SHALLOW_URI LG_REDIS_URI; do
     [ -n "${!v:-}" ] || { echo "$v is not set: the Postgres/Redis tests would skip silently; pass --services or point it at a test database" >&2; exit 1; }
   done
   cargo test --workspace --all-features --locked --no-fail-fast
