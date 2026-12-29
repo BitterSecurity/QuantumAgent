@@ -1,0 +1,113 @@
+//! Run with LG_PG_URI and a per-test QUANTUM_ASSISTANT_JOURNAL_KEY_HEX.
+
+use quantum_agent_api::meta::MetaStore;
+use quantum_agent_api::pg::PgMeta;
+use quantum_agent_api::state::new_assistant;
+use serde_json::json;
+
+#[tokio::test]
+async fn authenticated_journal_rejects_spoofed_sql_cause() {
+    let (Ok(admin), Ok(_key)) = (
+        std::env::var("LG_PG_URI"),
+        std::env::var("QUANTUM_ASSISTANT_JOURNAL_KEY_HEX"),
+    ) else {
+        return eprintln!("LG_PG_URI or journal test key absent: skipped");
+    };
+    let schema = format!("lgs_assistant_auth_{}", uuid::Uuid::new_v4().simple());
+    let (admin_client, connection) = tokio_postgres::connect(&admin, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    admin_client
+        .batch_execute(&format!("CREATE SCHEMA {schema}"))
+        .await
+        .unwrap();
+    let uri = format!("{admin}?options=-c%20search_path%3D{schema}");
+    let meta = PgMeta::connect(&uri, 4).await.unwrap();
+    meta.enable_assistant_mutation_journal().await.unwrap();
+    let imported = new_assistant(
+        uuid::Uuid::new_v4().to_string(),
+        "graph".into(),
+        json!({}),
+        json!({}),
+        Default::default(),
+        "imported".into(),
+        None,
+    );
+    let (mut direct, connection) = tokio_postgres::connect(&uri, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let tx = direct.transaction().await.unwrap();
+    tx.query_one(
+        "SELECT set_config('quantum.assistant_mutation_cause', 'migration_import', true)",
+        &[],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "INSERT INTO lgs_assistant (assistant_id, data) VALUES ($1, $2)",
+        &[
+            &imported.assistant_id,
+            &serde_json::to_value(&imported).unwrap(),
+        ],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "INSERT INTO lgs_assistant_version (assistant_id, version, ordinal, data) VALUES ($1, 1, 0, $2)",
+        &[&imported.assistant_id, &serde_json::to_value(imported.current_version()).unwrap()],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let source = "a".repeat(64);
+    meta.seal_assistant_import(&source).await.unwrap();
+    meta.verify_assistant_import_anchor_authenticated(&source)
+        .await
+        .unwrap();
+
+    let created = new_assistant(
+        uuid::Uuid::new_v4().to_string(),
+        "graph".into(),
+        json!({}),
+        json!({}),
+        Default::default(),
+        "created".into(),
+        None,
+    );
+    meta.assistant_create(created.clone(), vec![created.current_version()])
+        .await
+        .unwrap();
+    meta.assistant_delete(&created.assistant_id).await.unwrap();
+    meta.verify_assistant_import_anchor_authenticated(&source)
+        .await
+        .unwrap();
+
+    // The direct SQL writer knows the database credential and valid GUC
+    // label, but cannot produce the app's HMAC before committing the delete.
+    let tx = direct.transaction().await.unwrap();
+    tx.query_one(
+        "SELECT set_config('quantum.assistant_mutation_cause', 'api_delete', true)",
+        &[],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "DELETE FROM lgs_assistant WHERE assistant_id=$1",
+        &[&imported.assistant_id],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    meta.verify_assistant_mutation_journal().await.unwrap();
+    assert!(
+        meta.verify_assistant_import_anchor_authenticated(&source)
+            .await
+            .is_err()
+    );
+    admin_client
+        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .await
+        .unwrap();
+}

@@ -2,6 +2,11 @@
 
 use super::PgMeta;
 use crate::meta::{DbError, DbResult};
+use hmac::{Hmac, KeyInit, Mac};
+use sha2::Sha256;
+
+const AUTH_KEY_ENV: &str = "QUANTUM_ASSISTANT_JOURNAL_KEY_HEX";
+const AUTH_DOMAIN: &[u8] = b"quantum-assistant-journal-v1";
 
 const SCHEMA: &str = include_str!("assistant_journal.sql");
 const LIVE_IMPORT_DIGEST: &str = "WITH rows AS (
@@ -27,11 +32,173 @@ pub(super) async fn label(tx: &deadpool_postgres::Transaction<'_>, cause: &str) 
     ) {
         return Err(DbError::new("unknown assistant mutation cause", false));
     }
+    let exists: bool = tx
+        .query_one(
+            "SELECT to_regclass('lgs_assistant_mutation_state') IS NOT NULL",
+            &[],
+        )
+        .await?
+        .get(0);
+    if exists {
+        // Hold this row through commit. The trigger takes the same lock before
+        // allocating event IDs, so an API batch cannot sign a foreign write.
+        let state = tx
+            .query_one(
+                "SELECT event_count, (to_jsonb(s)->>'auth_format')::integer,
+                    (to_jsonb(s)->>'auth_event_count')::bigint FROM lgs_assistant_mutation_state s
+             WHERE id = 1 AND format_version = 1 FOR UPDATE",
+                &[],
+            )
+            .await?;
+        let event_count: i64 = state.get(0);
+        let format: Option<i32> = state.get(1);
+        let signed: Option<i64> = state.get(2);
+        if format == Some(1) && signed != Some(event_count) {
+            return Err(DbError::new(
+                "assistant journal has unsigned mutations",
+                false,
+            ));
+        }
+    }
     tx.query_one(
         "SELECT set_config('quantum.assistant_mutation_cause', $1, true)",
         &[&cause],
     )
     .await?;
+    Ok(())
+}
+
+fn signing_key() -> DbResult<Option<[u8; 32]>> {
+    let raw = match std::env::var(AUTH_KEY_ENV) {
+        Ok(raw) => raw,
+        Err(std::env::VarError::NotPresent) => return Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(DbError::new(
+                "assistant journal signing key is invalid",
+                false,
+            ));
+        }
+    };
+    if raw.len() != 64 {
+        return Err(DbError::new(
+            "assistant journal signing key is invalid",
+            false,
+        ));
+    }
+    let mut key = [0_u8; 32];
+    for (index, slot) in key.iter_mut().enumerate() {
+        let pair = &raw.as_bytes()[index * 2..index * 2 + 2];
+        let digit = |b: u8| -> Option<u8> {
+            match b {
+                b'0'..=b'9' => Some(b - b'0'),
+                b'a'..=b'f' => Some(b - b'a' + 10),
+                b'A'..=b'F' => Some(b - b'A' + 10),
+                _ => None,
+            }
+        };
+        *slot = (digit(pair[0]).zip(digit(pair[1])))
+            .map(|(hi, lo)| (hi << 4) | lo)
+            .ok_or_else(|| DbError::new("assistant journal signing key is invalid", false))?;
+    }
+    Ok(Some(key))
+}
+
+fn mac(key: &[u8; 32], previous: &[u8], payload: &[u8]) -> [u8; 32] {
+    let mut hmac = <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("32-byte HMAC key");
+    hmac.update(AUTH_DOMAIN);
+    hmac.update(previous);
+    hmac.update(payload);
+    hmac.finalize().into_bytes().into()
+}
+
+async fn event_chain(
+    tx: &deadpool_postgres::Transaction<'_>,
+    key: &[u8; 32],
+    previous: &[u8],
+    after_id: i64,
+) -> DbResult<(i64, i64, [u8; 32])> {
+    let rows = tx
+        .query(
+            "SELECT event_id, sha256(convert_to(to_jsonb(j)::text, 'UTF8'))
+         FROM lgs_assistant_mutation_journal j WHERE event_id > $1 ORDER BY event_id",
+            &[&after_id],
+        )
+        .await?;
+    let mut head = [0_u8; 32];
+    if previous.len() != 32 {
+        return Err(DbError::new(
+            "assistant journal signature state is invalid",
+            false,
+        ));
+    }
+    head.copy_from_slice(previous);
+    let mut last = after_id;
+    for row in &rows {
+        last = row.get(0);
+        let digest: Vec<u8> = row.get(1);
+        head = mac(key, &head, &digest);
+    }
+    let count = i64::try_from(rows.len())
+        .map_err(|_| DbError::new("assistant journal is too large", false))?;
+    Ok((count, last, head))
+}
+
+/// Sign only this API transaction's rows before commit. A missing key causes
+/// the entire write to roll back on targets that enabled authenticated mode.
+pub(super) async fn sign(tx: &deadpool_postgres::Transaction<'_>) -> DbResult<()> {
+    let exists: bool = tx
+        .query_one(
+            "SELECT to_regclass('lgs_assistant_mutation_state') IS NOT NULL",
+            &[],
+        )
+        .await?
+        .get(0);
+    if !exists {
+        return Ok(());
+    }
+    let format: Option<i32> = tx
+        .query_one(
+            "SELECT (to_jsonb(s)->>'auth_format')::integer FROM lgs_assistant_mutation_state s
+         WHERE id=1 AND format_version=1 FOR UPDATE",
+            &[],
+        )
+        .await?
+        .get(0);
+    if format != Some(1) {
+        return Ok(());
+    }
+    let row = tx
+        .query_one(
+            "SELECT event_count, auth_event_count, auth_last_event_id, auth_mac
+         FROM lgs_assistant_mutation_state WHERE id = 1 AND format_version = 1",
+            &[],
+        )
+        .await?;
+    let key = signing_key()?
+        .ok_or_else(|| DbError::new("assistant journal signing key is missing", false))?;
+    let total: i64 = row.get(0);
+    let signed: i64 = row
+        .get::<_, Option<i64>>(1)
+        .ok_or_else(|| DbError::new("assistant journal signature state is missing", false))?;
+    let last: i64 = row
+        .get::<_, Option<i64>>(2)
+        .ok_or_else(|| DbError::new("assistant journal signature state is missing", false))?;
+    let head: Vec<u8> = row
+        .get::<_, Option<Vec<u8>>>(3)
+        .ok_or_else(|| DbError::new("assistant journal signature state is missing", false))?;
+    let (count, new_last, new_head) = event_chain(tx, &key, &head, last).await?;
+    if signed.checked_add(count) != Some(total) {
+        return Err(DbError::new(
+            "assistant journal has unsigned mutations",
+            false,
+        ));
+    }
+    if count != 0 {
+        tx.execute(
+            "UPDATE lgs_assistant_mutation_state SET auth_event_count=$1, auth_last_event_id=$2, auth_mac=$3
+             WHERE id=1 AND format_version=1", &[&total, &new_last, &new_head.as_slice()],
+        ).await?;
+    }
     Ok(())
 }
 
@@ -46,6 +213,16 @@ impl PgMeta {
         )
         .await?;
         tx.batch_execute(SCHEMA).await?;
+        // #61 targets may already have an unsigned journal. Add nullable
+        // fields without inventing a signature for their historical rows.
+        tx.batch_execute(
+            "ALTER TABLE lgs_assistant_mutation_state
+               ADD COLUMN IF NOT EXISTS auth_format INTEGER,
+               ADD COLUMN IF NOT EXISTS auth_event_count BIGINT,
+               ADD COLUMN IF NOT EXISTS auth_last_event_id BIGINT,
+               ADD COLUMN IF NOT EXISTS auth_mac BYTEA",
+        )
+        .await?;
         let active: i64 = tx.query_one(
             "SELECT count(*) FROM pg_trigger WHERE tgenabled = 'O' AND
              ((tgrelid = 'lgs_assistant'::regclass AND tgname = 'lgs_assistant_mutation_row') OR
@@ -242,6 +419,26 @@ impl PgMeta {
             &[&source_sha256.to_ascii_lowercase(), &live_digest, &events],
         )
         .await?;
+        if let Some(key) = signing_key()? {
+            let seed = mac(
+                &key,
+                &[0_u8; 32],
+                source_sha256.to_ascii_lowercase().as_bytes(),
+            );
+            let (count, last, head) = event_chain(&tx, &key, &seed, 0).await?;
+            if count != events {
+                return Err(DbError::new(
+                    "assistant import signature event count differs",
+                    false,
+                ));
+            }
+            tx.execute(
+                "UPDATE lgs_assistant_mutation_state SET auth_format=1, auth_event_count=$1,
+                 auth_last_event_id=$2, auth_mac=$3 WHERE id=1 AND format_version=1",
+                &[&events, &last, &head.as_slice()],
+            )
+            .await?;
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -274,6 +471,64 @@ impl PgMeta {
         {
             return Err(DbError::new(
                 "assistant import anchor differs from source or journal",
+                false,
+            ));
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Authenticate the import and every later API event using a key held
+    /// outside PostgreSQL. A consistent but unsigned journal is rejected.
+    pub async fn verify_assistant_import_anchor_authenticated(
+        &self,
+        source_sha256: &str,
+    ) -> DbResult<()> {
+        let key = signing_key()?
+            .ok_or_else(|| DbError::new("assistant journal signing key is missing", false))?;
+        let mut c = self.acquire().await?;
+        let tx = c.transaction().await?;
+        tx.batch_execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .await?;
+        self.verify_assistant_mutation_journal_in_tx(&tx).await?;
+        let row = tx
+            .query_one(
+                "SELECT event_count, import_source_sha256, import_digest, import_event_count,
+                    auth_format, auth_event_count, auth_last_event_id, auth_mac
+             FROM lgs_assistant_mutation_state WHERE id=1 AND format_version=1",
+                &[],
+            )
+            .await?;
+        let source: Option<String> = row.get(1);
+        let import_digest: Option<Vec<u8>> = row.get(2);
+        let import_count: Option<i64> = row.get(3);
+        let format: Option<i32> = row.get(4);
+        let signed_count: Option<i64> = row.get(5);
+        let signed_last: Option<i64> = row.get(6);
+        let signed_mac: Option<Vec<u8>> = row.get(7);
+        let actual_import_count: i64 = tx.query_one(
+            "SELECT count(*) FROM lgs_assistant_mutation_journal WHERE cause='migration_import'", &[],
+        ).await?.get(0);
+        let actual_import_digest: Vec<u8> = tx.query_one(JOURNAL_IMPORT_DIGEST, &[]).await?.get(0);
+        if source.as_deref() != Some(source_sha256)
+            || import_digest.as_deref() != Some(actual_import_digest.as_slice())
+            || import_count != Some(actual_import_count)
+            || format != Some(1)
+            || signed_count != Some(row.get::<_, i64>(0))
+        {
+            return Err(DbError::new(
+                "assistant authenticated import anchor differs",
+                false,
+            ));
+        }
+        let seed = mac(&key, &[0_u8; 32], source_sha256.as_bytes());
+        let (count, last, head) = event_chain(&tx, &key, &seed, 0).await?;
+        if Some(count) != signed_count
+            || Some(last) != signed_last
+            || signed_mac.as_deref() != Some(head.as_slice())
+        {
+            return Err(DbError::new(
+                "assistant journal authentication failed",
                 false,
             ));
         }

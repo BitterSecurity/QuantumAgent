@@ -64,6 +64,47 @@ Restrict database access to the journal. It grows with every
 write. Pruning needs an external checkpoint and is out of this unit. Measure
 bytes per event with real PostgreSQL before claiming a storage cost.
 
+## Authenticated mode proposed after the same-credential bypass
+
+Decepticon measured a direct SQL writer using the server's PostgreSQL
+credential to set `quantum.assistant_mutation_cause=api_delete`, delete an
+assistant, and still pass the classified journal check. The GUC is only a
+label; it does not identify the actor. A distinct 32-byte random key, supplied
+as `QUANTUM_ASSISTANT_JOURNAL_KEY_HEX` to the API and stopped importer but
+stored outside PostgreSQL, activates authenticated mode when the importer
+seals a fresh target. Historical unsigned journals are not silently signed.
+
+The import seal derives a domain-separated HMAC-SHA256 seed from the source
+digest and signs each complete journal event in event-ID order. The API locks
+the state row before a mutation, then signs the new event range in the same
+transaction before committing. The row trigger locks the state before
+allocating an event ID so concurrent transactions cannot invert committed
+event order. The authenticated verifier recomputes the chain in a read-only
+snapshot, requires every event signed, and checks the existing source anchor
+and live rows. A labelled direct SQL write with only the DB credential is
+committed without a valid new MAC and must fail verification. A later API
+write cannot absorb the unsigned event: it refuses a state with unsigned rows.
+Missing or invalid signing keys roll back authenticated API writes.
+
+The separate `verify_assistant_import_anchor_authenticated` method is the
+release-facing contract. The old journal verifier remains a diagnostic and
+must not be treated as authenticated provenance. A host operator able to read
+the signing key can forge changes. A database owner can roll the entire
+database back to an older valid signed prefix; an external durable high-water
+mark and a whole-volume restore test are still needed for that threat.
+Key loss requires recovery from an independently verified backup. Do not
+rotate the key by silently re-signing an existing database.
+
+On a disposable PostgreSQL 16.16 target, the authenticated integration test
+sealed an imported assistant/version pair, signed API create and delete,
+then used a separate direct SQL session with the same DB credential to set
+`api_delete` and delete the imported assistant. The old consistency verifier
+passed; the authenticated verifier rejected the unsigned event. The existing
+two-case journal suite passed both with and without the test signing key,
+covering the opt-in compatibility boundary. This is a DB-credential-only
+counterexample; installed key distribution, container restart, whole-volume
+rollback and the Decepticon launcher are separate qualification steps.
+
 On a disposable PostgreSQL 16.16 container, synthetic import of 21 assistant
 and 43 version events used 16,384 bytes of journal heap and 81,920 bytes of
 total journal relation storage (including indexes). After 1,000 additional

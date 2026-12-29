@@ -21,8 +21,14 @@ CREATE TABLE IF NOT EXISTS lgs_assistant_mutation_state (
     import_source_sha256 TEXT,
     import_digest BYTEA CHECK (import_digest IS NULL OR octet_length(import_digest) = 32),
     import_event_count BIGINT,
+    auth_format INTEGER CHECK (auth_format = 1),
+    auth_event_count BIGINT CHECK (auth_event_count >= 0),
+    auth_last_event_id BIGINT CHECK (auth_last_event_id >= 0),
+    auth_mac BYTEA CHECK (auth_mac IS NULL OR octet_length(auth_mac) = 32),
     CHECK ((import_source_sha256 IS NULL AND import_digest IS NULL AND import_event_count IS NULL)
-        OR (import_source_sha256 IS NOT NULL AND import_digest IS NOT NULL AND import_event_count IS NOT NULL))
+        OR (import_source_sha256 IS NOT NULL AND import_digest IS NOT NULL AND import_event_count IS NOT NULL)),
+    CHECK ((auth_format IS NULL AND auth_event_count IS NULL AND auth_last_event_id IS NULL AND auth_mac IS NULL)
+        OR (auth_format = 1 AND auth_event_count IS NOT NULL AND auth_last_event_id IS NOT NULL AND auth_mac IS NOT NULL))
 );
 CREATE OR REPLACE FUNCTION lgs_record_assistant_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
@@ -56,6 +62,16 @@ BEGIN
         before_digest := pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.to_jsonb(OLD)::text, 'UTF8'));
         after_digest := pg_catalog.sha256(pg_catalog.convert_to(identity_row::text, 'UTF8'));
     END IF;
+    -- Serialize event IDs before allocating from the sequence. Otherwise a
+    -- concurrent transaction can commit a higher ID before a lower one.
+    EXECUTE pg_catalog.format(
+        'UPDATE %I.lgs_assistant_mutation_state SET event_count = event_count + 1 WHERE id = 1 AND format_version = 1',
+        TG_TABLE_SCHEMA
+    );
+    GET DIAGNOSTICS changed = ROW_COUNT;
+    IF changed <> 1 THEN
+        RAISE EXCEPTION 'assistant mutation journal state is missing';
+    END IF;
     EXECUTE pg_catalog.format(
         'INSERT INTO %I.lgs_assistant_mutation_journal
          (kind, assistant_id, version, ordinal, action, cause, old_digest, new_digest)
@@ -66,14 +82,6 @@ BEGIN
         CASE WHEN TG_TABLE_NAME = 'lgs_assistant_version' THEN (identity_row->>'version')::integer ELSE NULL END,
         CASE WHEN TG_TABLE_NAME = 'lgs_assistant_version' THEN (identity_row->>'ordinal')::bigint ELSE NULL END,
         TG_OP, cause_name, before_digest, after_digest;
-    EXECUTE pg_catalog.format(
-        'UPDATE %I.lgs_assistant_mutation_state SET event_count = event_count + 1 WHERE id = 1 AND format_version = 1',
-        TG_TABLE_SCHEMA
-    );
-    GET DIAGNOSTICS changed = ROW_COUNT;
-    IF changed <> 1 THEN
-        RAISE EXCEPTION 'assistant mutation journal state is missing';
-    END IF;
     IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
     RETURN NEW;
 END $$;
