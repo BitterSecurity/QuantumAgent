@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Proposed deterministic coverage of the PostgreSQL checkpoint batch-window boundary and timing-independent integration checks for concurrent save durability. No production saver behavior changes ([PR #62](https://github.com/BitterSecurity/QuantumAgent/pull/62)).
+
 - Report invalid tool output as `tool-error` before any graph update, with a bounded diagnostic that does not include tool data. Emit `tool-finished` only after output normalization succeeds. Tool execution and graph results are unchanged ([PR #59](https://github.com/BitterSecurity/QuantumAgent/pull/59)).
 
 - Proposed opt-in PostgreSQL Store mutation journal for an empty, non-vector Store. It records original and changed Item rows atomically with API writes and TTL deletion, then verifies them after restart. Existing Stores are refused instead of inventing history. Full-volume rollback and assistant, cron, and vector recovery remain separate gates ([PR #58](https://github.com/BitterSecurity/QuantumAgent/pull/58); [Decepticon #2034](https://github.com/BitterSecurity/Decepticon/issues/2034)).
