@@ -1024,6 +1024,7 @@ impl PgMeta {
                 }
             }
         }
+        assistant_journal::sign(&tx).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -1036,6 +1037,7 @@ impl PgMeta {
             .execute("DELETE FROM lgs_assistant WHERE assistant_id = $1", &[&id])
             .await?
             > 0;
+        assistant_journal::sign(&tx).await?;
         tx.commit().await?;
         Ok(deleted)
     }
@@ -1057,6 +1059,7 @@ impl PgMeta {
         let v = a.current_version();
         step(&tx, VERSION_INSERT, &[&id, &(v.version as i32), &dumps(&v)], || format!("failed to insert assistant {id} version")).await?;
         step(&tx, ASSISTANT_UPDATE, &[&id, &dumps(&a)], || format!("failed to update assistant {id}")).await?;
+        assistant_journal::sign(&tx).await?;
         tx.commit().await?;
         Ok(Some(a))
     }
@@ -1083,6 +1086,7 @@ impl PgMeta {
         let Some(v) = row.get::<_, Option<Value>>(1).and_then(from_json::<AssistantVersion>) else { return Ok(SetLatest::NoVersion) };
         a.set_latest(v);
         step(&tx, ASSISTANT_UPDATE, &[&id, &dumps(&a)], || format!("failed to update assistant {id} when setting latest version")).await?;
+        assistant_journal::sign(&tx).await?;
         tx.commit().await?;
         Ok(SetLatest::Set(Box::new(a)))
     }
@@ -1419,6 +1423,7 @@ impl MetaStore for PgMeta {
                 }
             }
         }
+        assistant_journal::sign(&tx).await?;
         tx.commit().await?;
         Ok(())
     }
