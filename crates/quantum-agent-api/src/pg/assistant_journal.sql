@@ -25,10 +25,11 @@ CREATE TABLE IF NOT EXISTS lgs_assistant_mutation_state (
     auth_event_count BIGINT CHECK (auth_event_count >= 0),
     auth_last_event_id BIGINT CHECK (auth_last_event_id >= 0),
     auth_mac BYTEA CHECK (auth_mac IS NULL OR octet_length(auth_mac) = 32),
+    auth_key_mac BYTEA CHECK (auth_key_mac IS NULL OR octet_length(auth_key_mac) = 32),
     CHECK ((import_source_sha256 IS NULL AND import_digest IS NULL AND import_event_count IS NULL)
         OR (import_source_sha256 IS NOT NULL AND import_digest IS NOT NULL AND import_event_count IS NOT NULL)),
-    CHECK ((auth_format IS NULL AND auth_event_count IS NULL AND auth_last_event_id IS NULL AND auth_mac IS NULL)
-        OR (auth_format = 1 AND auth_event_count IS NOT NULL AND auth_last_event_id IS NOT NULL AND auth_mac IS NOT NULL))
+    CHECK ((auth_format IS NULL AND auth_event_count IS NULL AND auth_last_event_id IS NULL AND auth_mac IS NULL AND auth_key_mac IS NULL)
+        OR (auth_format = 1 AND auth_event_count IS NOT NULL AND auth_last_event_id IS NOT NULL AND auth_mac IS NOT NULL AND auth_key_mac IS NOT NULL))
 );
 CREATE OR REPLACE FUNCTION lgs_record_assistant_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE

@@ -84,7 +84,13 @@ snapshot, requires every event signed, and checks the existing source anchor
 and live rows. A labelled direct SQL write with only the DB credential is
 committed without a valid new MAC and must fail verification. A later API
 write cannot absorb the unsigned event: it refuses a state with unsigned rows.
-Missing or invalid signing keys roll back authenticated API writes.
+Missing, invalid, or different signing keys roll back authenticated API writes.
+The import seal stores a separate keyed proof of the installed key. Each API
+write checks that proof before signing its event range, so an accidentally
+replaced key cannot append a mixed-key chain. The authenticated verifier also
+checks the proof. Authenticated rows created by an earlier experimental
+schema without this proof fail closed and require an independently verified
+reimport; a replacement key must never silently re-sign them.
 
 The separate `verify_assistant_import_anchor_authenticated` method is the
 release-facing contract. The old journal verifier remains a diagnostic and

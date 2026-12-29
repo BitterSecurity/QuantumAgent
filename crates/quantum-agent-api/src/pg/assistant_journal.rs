@@ -111,6 +111,14 @@ fn mac(key: &[u8; 32], previous: &[u8], payload: &[u8]) -> [u8; 32] {
     hmac.finalize().into_bytes().into()
 }
 
+fn key_matches_import(key: &[u8; 32], source: &str, expected: &[u8]) -> bool {
+    let mut verifier = <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("32-byte HMAC key");
+    verifier.update(AUTH_DOMAIN);
+    verifier.update(&[0_u8; 32]);
+    verifier.update(source.as_bytes());
+    verifier.verify_slice(expected).is_ok()
+}
+
 async fn event_chain(
     tx: &deadpool_postgres::Transaction<'_>,
     key: &[u8; 32],
@@ -169,7 +177,8 @@ pub(super) async fn sign(tx: &deadpool_postgres::Transaction<'_>) -> DbResult<()
     }
     let row = tx
         .query_one(
-            "SELECT event_count, auth_event_count, auth_last_event_id, auth_mac
+            "SELECT event_count, auth_event_count, auth_last_event_id, auth_mac,
+                import_source_sha256, auth_key_mac
          FROM lgs_assistant_mutation_state WHERE id = 1 AND format_version = 1",
             &[],
         )
@@ -186,6 +195,18 @@ pub(super) async fn sign(tx: &deadpool_postgres::Transaction<'_>) -> DbResult<()
     let head: Vec<u8> = row
         .get::<_, Option<Vec<u8>>>(3)
         .ok_or_else(|| DbError::new("assistant journal signature state is missing", false))?;
+    let source: String = row
+        .get::<_, Option<String>>(4)
+        .ok_or_else(|| DbError::new("assistant journal import source is missing", false))?;
+    let proof: Vec<u8> = row
+        .get::<_, Option<Vec<u8>>>(5)
+        .ok_or_else(|| DbError::new("assistant journal key binding is missing", false))?;
+    if !key_matches_import(&key, &source, &proof) {
+        return Err(DbError::new(
+            "assistant journal signing key does not match the import",
+            false,
+        ));
+    }
     let (count, new_last, new_head) = event_chain(tx, &key, &head, last).await?;
     if signed.checked_add(count) != Some(total) {
         return Err(DbError::new(
@@ -220,7 +241,8 @@ impl PgMeta {
                ADD COLUMN IF NOT EXISTS auth_format INTEGER,
                ADD COLUMN IF NOT EXISTS auth_event_count BIGINT,
                ADD COLUMN IF NOT EXISTS auth_last_event_id BIGINT,
-               ADD COLUMN IF NOT EXISTS auth_mac BYTEA",
+               ADD COLUMN IF NOT EXISTS auth_mac BYTEA,
+               ADD COLUMN IF NOT EXISTS auth_key_mac BYTEA",
         )
         .await?;
         let active: i64 = tx.query_one(
@@ -434,8 +456,8 @@ impl PgMeta {
             }
             tx.execute(
                 "UPDATE lgs_assistant_mutation_state SET auth_format=1, auth_event_count=$1,
-                 auth_last_event_id=$2, auth_mac=$3 WHERE id=1 AND format_version=1",
-                &[&events, &last, &head.as_slice()],
+                 auth_last_event_id=$2, auth_mac=$3, auth_key_mac=$4 WHERE id=1 AND format_version=1",
+                &[&events, &last, &head.as_slice(), &seed.as_slice()],
             )
             .await?;
         }
@@ -494,7 +516,7 @@ impl PgMeta {
         let row = tx
             .query_one(
                 "SELECT event_count, import_source_sha256, import_digest, import_event_count,
-                    auth_format, auth_event_count, auth_last_event_id, auth_mac
+                    auth_format, auth_event_count, auth_last_event_id, auth_mac, auth_key_mac
              FROM lgs_assistant_mutation_state WHERE id=1 AND format_version=1",
                 &[],
             )
@@ -506,6 +528,7 @@ impl PgMeta {
         let signed_count: Option<i64> = row.get(5);
         let signed_last: Option<i64> = row.get(6);
         let signed_mac: Option<Vec<u8>> = row.get(7);
+        let key_proof: Option<Vec<u8>> = row.get(8);
         let actual_import_count: i64 = tx.query_one(
             "SELECT count(*) FROM lgs_assistant_mutation_journal WHERE cause='migration_import'", &[],
         ).await?.get(0);
@@ -515,6 +538,9 @@ impl PgMeta {
             || import_count != Some(actual_import_count)
             || format != Some(1)
             || signed_count != Some(row.get::<_, i64>(0))
+            || !key_proof
+                .as_deref()
+                .is_some_and(|proof| key_matches_import(&key, source_sha256, proof))
         {
             return Err(DbError::new(
                 "assistant authenticated import anchor differs",
