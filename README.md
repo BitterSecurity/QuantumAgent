@@ -6,21 +6,21 @@ Quantum Agent was inspired by [LangGraph](https://github.com/langchain-ai/langgr
 
 This repository contains the runtime, API server, SDK, CLI, and graph building blocks. The [`quantum-agent-harness`](crates/quantum-agent-harness/) crate builds agents with `create_quantum_agent` on top of them.
 
-Use the crates.io packages with Rust 1.100 or later.
+Rust 1.100 or later is required.
 
 ## Install
 
-Add only the crates your project needs. The packages below use the same release version.
+Version 0.0.5 is not on crates.io yet. The packages there are 0.0.1, or 0.0.3 for the harness, and do not match this README. Until 0.0.5 is published, take the crates you need from this repository, all at the same revision:
 
 ```toml
 [dependencies]
-quantum-agent = "=0.0.5"
+quantum-agent = { git = "https://github.com/BitterSecurity/quantum-agent", rev = "b6926ed6297987dfe7982e6ee8f3e273f1bee406" }
 # Messages, tools, chat models, ToolNode, and tools_condition.
-quantum-agent-llm = "=0.0.5"
+quantum-agent-llm = { git = "https://github.com/BitterSecurity/quantum-agent", rev = "b6926ed6297987dfe7982e6ee8f3e273f1bee406" }
 # Add this crate for SqliteSaver. For PostgreSQL, use quantum-agent-checkpoint-postgres.
-quantum-agent-checkpoint-sqlite = "=0.0.5"
+quantum-agent-checkpoint-sqlite = { git = "https://github.com/BitterSecurity/quantum-agent", rev = "b6926ed6297987dfe7982e6ee8f3e273f1bee406" }
 # Add this crate for create_quantum_agent and the harness middleware.
-# quantum-agent-harness = "0.0.5"
+# quantum-agent-harness = { git = "https://github.com/BitterSecurity/quantum-agent", rev = "b6926ed6297987dfe7982e6ee8f3e273f1bee406" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
@@ -29,9 +29,15 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 - Rust 1.100 or newer is required.
 - This repository's `.cargo/config.toml` sets `LIBSQLITE3_FLAGS=-DHAVE_FDATASYNC=1`. Cargo does not apply that setting to downstream projects. Add the same `[env]` setting to your project's `.cargo/config.toml` if you need the same SQLite build.
 
-The HTTP server is available as `quantum-agent-api = "=0.0.5"`. Install the
-project CLI with `cargo install quantum-agent-cli --version 0.0.5`. The
-[CLI guide](docs/CLI.md) covers its commands and configuration.
+The HTTP server is the `quantum-agent-api` crate. Add it the same way. Install the
+project CLI from this repository. It uses Unix process APIs and does not build on
+Windows:
+
+```sh
+cargo install --git https://github.com/BitterSecurity/quantum-agent quantum-agent-cli --locked
+```
+
+The [CLI guide](docs/CLI.md) covers its commands and configuration.
 
 ## Run your first graph
 
