@@ -148,7 +148,7 @@ cargo install --git https://github.com/BitterSecurity/quantum-agent quantum-agen
 
 The [CLI guide](docs/CLI.md) covers its commands and configuration.
 
-<details>
+<details open>
 <summary><b>Persist, interrupt and stream</b></summary>
 <br>
 
