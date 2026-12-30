@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use quantum_agent_api::{CompileOverrides, GraphFactory, GraphRegistry, ServerConfig};
+use quantum_agent_api::meta::InMemoryMeta;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -50,6 +51,64 @@ async fn default_assistants_have_uuid5_ids() {
     // uuid5(6ba7b821-9dad-11d1-80b4-00c04fd430c8, "chain"), as the reference server
     assert_eq!(v[0]["assistant_id"], "608f7b9c-04e5-5cf2-a3f7-ba75a3719808");
     assert_eq!(v[0]["metadata"], json!({"created_by": "system"}));
+}
+
+#[tokio::test]
+async fn server_owned_default_config_survives_restart_and_client_patch_stays_forbidden() {
+    let meta = Arc::new(InMemoryMeta::default());
+    let configured = |limit| {
+        let mut graphs = GraphRegistry::new();
+        graphs.register_factory("chain", chain()).unwrap();
+        graphs
+            .set_default_config(
+                "chain",
+                json!({"recursion_limit": limit, "configurable": {"tenant": limit}}),
+            )
+            .unwrap();
+        let mut config = ServerConfig::in_memory(graphs);
+        config.meta = meta.clone();
+        config
+    };
+    let id = quantum_agent_api::state::default_assistant_id("chain");
+    let first = quantum_agent_api::app(configured(130)).await;
+    let (status, assistant) = json_call(&first, "GET", &format!("/assistants/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(assistant["config"]["recursion_limit"], 130);
+    assert_eq!(assistant["context"], json!({"tenant": 130}));
+    let version = assistant["version"].as_i64().unwrap();
+    let (_, thread) = json_call(&first, "POST", "/threads", Some(json!({}))).await;
+    let thread_id = thread["thread_id"].as_str().unwrap();
+    let (status, output) = json_call(
+        &first,
+        "POST",
+        &format!("/threads/{thread_id}/runs/wait"),
+        Some(json!({"assistant_id": "chain", "input": {"count": 0}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(output, json!({"count": 2}));
+    let (_, runs) = json_call(&first, "GET", &format!("/threads/{thread_id}/runs"), None).await;
+    assert_eq!(runs[0]["kwargs"]["config"]["recursion_limit"], 130);
+    let (status, _) = json_call(
+        &first,
+        "PATCH",
+        &format!("/assistants/{id}"),
+        Some(json!({"config": {"recursion_limit": 140}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let restarted = quantum_agent_api::app(configured(160)).await;
+    let (status, assistant) =
+        json_call(&restarted, "GET", &format!("/assistants/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(assistant["config"]["recursion_limit"], 160);
+    assert_eq!(assistant["context"], json!({"tenant": 160}));
+    assert_eq!(assistant["version"], version + 1);
+    let restarted_again = quantum_agent_api::app(configured(160)).await;
+    let (_, unchanged) =
+        json_call(&restarted_again, "GET", &format!("/assistants/{id}"), None).await;
+    assert_eq!(unchanged["version"], assistant["version"]);
 }
 
 #[tokio::test]
