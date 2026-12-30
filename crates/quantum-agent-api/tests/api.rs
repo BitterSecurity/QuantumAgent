@@ -26,9 +26,14 @@ async fn router() -> Router {
     quantum_agent_api::app(ServerConfig::in_memory(graphs)).await
 }
 
-fn configured_chain(limit: i64) -> GraphRegistry {
+fn chain_registry() -> GraphRegistry {
     let mut graphs = GraphRegistry::new();
     graphs.register_factory("chain", chain()).unwrap();
+    graphs
+}
+
+fn configured_chain(limit: i64) -> GraphRegistry {
+    let mut graphs = chain_registry();
     graphs
         .set_default_config(
             "chain",
@@ -113,6 +118,19 @@ async fn server_owned_default_config_survives_restart_and_client_patch_stays_for
     let (_, unchanged) =
         json_call(&restarted_again, "GET", &format!("/assistants/{id}"), None).await;
     assert_eq!(unchanged["version"], assistant["version"]);
+
+    let mut unconfigured = ServerConfig::in_memory(chain_registry());
+    unconfigured.meta = meta.clone();
+    let reset = quantum_agent_api::app(unconfigured).await;
+    let (status, reset_assistant) =
+        json_call(&reset, "GET", &format!("/assistants/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reset_assistant["config"], json!({}));
+    assert_eq!(reset_assistant["context"], json!({}));
+    assert_eq!(
+        reset_assistant["version"],
+        assistant["version"].as_i64().unwrap() + 1
+    );
 }
 
 #[cfg(feature = "postgres")]
@@ -167,6 +185,32 @@ async fn postgres_server_owned_default_config_reconciles_on_restart() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(current["version"], updated["version"]);
     drop(unchanged);
+    let reset = quantum_agent_api::app(
+        ServerConfig::postgres(chain_registry(), &uri, 8)
+            .await
+            .unwrap(),
+    )
+    .await;
+    let (status, reset_assistant) =
+        json_call(&reset, "GET", &format!("/assistants/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reset_assistant["config"], json!({}));
+    assert_eq!(reset_assistant["context"], json!({}));
+    assert_eq!(
+        reset_assistant["version"],
+        updated["version"].as_i64().unwrap() + 1
+    );
+    drop(reset);
+    let reset_again = quantum_agent_api::app(
+        ServerConfig::postgres(chain_registry(), &uri, 8)
+            .await
+            .unwrap(),
+    )
+    .await;
+    let (_, unchanged_reset) =
+        json_call(&reset_again, "GET", &format!("/assistants/{id}"), None).await;
+    assert_eq!(unchanged_reset["version"], reset_assistant["version"]);
+    drop(reset_again);
     admin_client
         .batch_execute(&format!("DROP DATABASE {name} WITH (FORCE)"))
         .await
