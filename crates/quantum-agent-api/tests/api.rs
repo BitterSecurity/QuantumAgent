@@ -26,6 +26,18 @@ async fn router() -> Router {
     quantum_agent_api::app(ServerConfig::in_memory(graphs)).await
 }
 
+fn configured_chain(limit: i64) -> GraphRegistry {
+    let mut graphs = GraphRegistry::new();
+    graphs.register_factory("chain", chain()).unwrap();
+    graphs
+        .set_default_config(
+            "chain",
+            json!({"recursion_limit": limit, "configurable": {"tenant": limit}}),
+        )
+        .unwrap();
+    graphs
+}
+
 async fn call(r: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Vec<u8>) {
     let req = Request::builder()
         .method(method)
@@ -57,15 +69,7 @@ async fn default_assistants_have_uuid5_ids() {
 async fn server_owned_default_config_survives_restart_and_client_patch_stays_forbidden() {
     let meta = Arc::new(InMemoryMeta::default());
     let configured = |limit| {
-        let mut graphs = GraphRegistry::new();
-        graphs.register_factory("chain", chain()).unwrap();
-        graphs
-            .set_default_config(
-                "chain",
-                json!({"recursion_limit": limit, "configurable": {"tenant": limit}}),
-            )
-            .unwrap();
-        let mut config = ServerConfig::in_memory(graphs);
+        let mut config = ServerConfig::in_memory(configured_chain(limit));
         config.meta = meta.clone();
         config
     };
@@ -109,6 +113,64 @@ async fn server_owned_default_config_survives_restart_and_client_patch_stays_for
     let (_, unchanged) =
         json_call(&restarted_again, "GET", &format!("/assistants/{id}"), None).await;
     assert_eq!(unchanged["version"], assistant["version"]);
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_server_owned_default_config_reconciles_on_restart() {
+    let Ok(admin) = std::env::var("LG_PG_URI") else {
+        eprintln!("LG_PG_URI not set: skipped");
+        return;
+    };
+    let name = format!("lgs_defaultcfg_{}", uuid::Uuid::new_v4().simple());
+    let (admin_client, connection) = tokio_postgres::connect(&admin, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    admin_client
+        .batch_execute(&format!("CREATE DATABASE {name}"))
+        .await
+        .unwrap();
+    unsafe { std::env::set_var("QUANTUM_AGENT_ALLOW_PG_CHANNEL", "true") };
+    let uri = format!("{}/{name}", admin.rsplit_once('/').unwrap().0);
+    let id = quantum_agent_api::state::default_assistant_id("chain");
+    let first = quantum_agent_api::app(
+        ServerConfig::postgres(configured_chain(130), &uri, 8)
+            .await
+            .unwrap(),
+    )
+    .await;
+    let (status, assistant) = json_call(&first, "GET", &format!("/assistants/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(assistant["config"]["recursion_limit"], 130);
+    let version = assistant["version"].as_i64().unwrap();
+    drop(first);
+    let restarted = quantum_agent_api::app(
+        ServerConfig::postgres(configured_chain(160), &uri, 8)
+            .await
+            .unwrap(),
+    )
+    .await;
+    let (status, updated) = json_call(&restarted, "GET", &format!("/assistants/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["config"]["recursion_limit"], 160);
+    assert_eq!(updated["context"], json!({"tenant": 160}));
+    assert_eq!(updated["version"], version + 1);
+    drop(restarted);
+    let unchanged = quantum_agent_api::app(
+        ServerConfig::postgres(configured_chain(160), &uri, 8)
+            .await
+            .unwrap(),
+    )
+    .await;
+    let (status, current) = json_call(&unchanged, "GET", &format!("/assistants/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(current["version"], updated["version"]);
+    drop(unchanged);
+    admin_client
+        .batch_execute(&format!("DROP DATABASE {name} WITH (FORCE)"))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
