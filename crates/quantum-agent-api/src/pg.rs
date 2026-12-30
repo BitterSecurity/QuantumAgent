@@ -796,9 +796,25 @@ pub fn pool_timeout() -> std::time::Duration {
     std::time::Duration::from_secs_f64(s)
 }
 
+enum SchemaPolicy {
+    Migrate,
+    RequireCurrent,
+}
+
 impl PgMeta {
     /// Connect with a pool of at most `pool` connections and apply the server's migrations.
     pub async fn connect(uri: &str, pool: usize) -> Result<Self, String> {
+        Self::open(uri, pool, SchemaPolicy::Migrate).await
+    }
+
+    /// Connect without running migrations. Requires exactly the supported metadata
+    /// version history. This checks the ledger only, not table contents or grants.
+    /// Use a read-only database role or session for verification workloads.
+    pub async fn connect_existing(uri: &str, pool: usize) -> Result<Self, String> {
+        Self::open(uri, pool, SchemaPolicy::RequireCurrent).await
+    }
+
+    async fn open(uri: &str, pool: usize, policy: SchemaPolicy) -> Result<Self, String> {
         let pg: tokio_postgres::Config = uri.parse().map_err(|e| format!("database uri: {e}"))?;
         let mgr = {
             #[cfg(feature = "tls")]
@@ -810,7 +826,7 @@ impl PgMeta {
                 Manager::from_config(pg, NoTls, ManagerConfig { recycling_method: RecyclingMethod::Fast })
             }
         };
-        Self::with_manager(mgr, pool.max(2), Some(std::time::Duration::from_secs(5)), None).await
+        Self::with_manager(mgr, pool.max(2), Some(std::time::Duration::from_secs(5)), None, policy).await
     }
 
     /// The records pool on `budget`, the process's one Postgres connection budget
@@ -834,14 +850,14 @@ impl PgMeta {
         let mgr = Manager::from_connect(pg, connect, ManagerConfig { recycling_method: RecyclingMethod::Fast });
         // the permit wait and the dial are bounded inside `BudgetConnect`
         let member = std::sync::Arc::new(PoolMember(std::sync::Mutex::new(None)));
-        let meta = Self::with_manager(mgr, budget.max(), None, Some(member.clone())).await?;
+        let meta = Self::with_manager(mgr, budget.max(), None, Some(member.clone()), SchemaPolicy::Migrate).await?;
         *member.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(meta.pool.clone());
         let weak: std::sync::Weak<dyn quantum_agent_checkpoint_postgres::budget::Reclaim> = std::sync::Arc::downgrade(&(member.clone() as std::sync::Arc<dyn quantum_agent_checkpoint_postgres::budget::Reclaim>));
         budget.join(id, weak);
         Ok(meta)
     }
 
-    async fn with_manager(mgr: Manager, max: usize, create_timeout: Option<std::time::Duration>, member: Option<std::sync::Arc<PoolMember>>) -> Result<Self, String> {
+    async fn with_manager(mgr: Manager, max: usize, create_timeout: Option<std::time::Duration>, member: Option<std::sync::Arc<PoolMember>>, policy: SchemaPolicy) -> Result<Self, String> {
         // bounded waits: an unreachable database fails calls (retried) instead of hanging them
         let pool = Pool::builder(mgr)
             .max_size(max)
@@ -852,7 +868,19 @@ impl PgMeta {
             .build()
             .map_err(|e| format!("pool: {e}"))?;
         let c = pool.get().await.map_err(|e| format!("connect: {e}"))?;
-        apply(&c, "lgs_migrations", META_MIGRATIONS, true).await?;
+        match policy {
+            SchemaPolicy::Migrate => apply(&c, "lgs_migrations", META_MIGRATIONS, true).await?,
+            SchemaPolicy::RequireCurrent => {
+                let expected = META_MIGRATIONS.len() as i32;
+                let row = c.query_one(
+                    "SELECT count(*), count(DISTINCT v) FILTER (WHERE v >= 0 AND v < $1) FROM lgs_migrations",
+                    &[&expected],
+                ).await.map_err(|_| "cannot read lgs_migrations; check the metadata schema and read permissions")?;
+                if row.get::<_, i64>(0) != i64::from(expected) || row.get::<_, i64>(1) != i64::from(expected) {
+                    return Err("unexpected lgs_migrations history; verify the database version before opening it".into());
+                }
+            }
+        }
         let saver_pool = std::sync::Arc::new(SaverPool(pool.clone()));
         Ok(PgMeta { pool, saver_pool, _member: member.map(|m| m as std::sync::Arc<dyn quantum_agent_checkpoint_postgres::budget::Reclaim>) })
     }
