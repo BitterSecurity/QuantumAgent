@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use quantum_agent_api::{CompileOverrides, GraphFactory, GraphRegistry, ServerConfig};
+use quantum_agent_api::meta::InMemoryMeta;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -23,6 +24,23 @@ async fn router() -> Router {
     // a compiled graph registered through the plain Rust API
     graphs.register("compiled", Arc::new(chain()(&CompileOverrides::default()).unwrap()));
     quantum_agent_api::app(ServerConfig::in_memory(graphs)).await
+}
+
+fn chain_registry() -> GraphRegistry {
+    let mut graphs = GraphRegistry::new();
+    graphs.register_factory("chain", chain()).unwrap();
+    graphs
+}
+
+fn configured_chain(limit: i64) -> GraphRegistry {
+    let mut graphs = chain_registry();
+    graphs
+        .set_default_config(
+            "chain",
+            json!({"recursion_limit": limit, "configurable": {"tenant": limit}}),
+        )
+        .unwrap();
+    graphs
 }
 
 async fn call(r: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Vec<u8>) {
@@ -50,6 +68,153 @@ async fn default_assistants_have_uuid5_ids() {
     // uuid5(6ba7b821-9dad-11d1-80b4-00c04fd430c8, "chain"), as the reference server
     assert_eq!(v[0]["assistant_id"], "608f7b9c-04e5-5cf2-a3f7-ba75a3719808");
     assert_eq!(v[0]["metadata"], json!({"created_by": "system"}));
+}
+
+#[tokio::test]
+async fn server_owned_default_config_survives_restart_and_client_patch_stays_forbidden() {
+    let meta = Arc::new(InMemoryMeta::default());
+    let configured = |limit| {
+        let mut config = ServerConfig::in_memory(configured_chain(limit));
+        config.meta = meta.clone();
+        config
+    };
+    let id = quantum_agent_api::state::default_assistant_id("chain");
+    let first = quantum_agent_api::app(configured(130)).await;
+    let (status, assistant) = json_call(&first, "GET", &format!("/assistants/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(assistant["config"]["recursion_limit"], 130);
+    assert_eq!(assistant["context"], json!({"tenant": 130}));
+    let version = assistant["version"].as_i64().unwrap();
+    let (_, thread) = json_call(&first, "POST", "/threads", Some(json!({}))).await;
+    let thread_id = thread["thread_id"].as_str().unwrap();
+    let (status, output) = json_call(
+        &first,
+        "POST",
+        &format!("/threads/{thread_id}/runs/wait"),
+        Some(json!({"assistant_id": "chain", "input": {"count": 0}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(output, json!({"count": 2}));
+    let (_, runs) = json_call(&first, "GET", &format!("/threads/{thread_id}/runs"), None).await;
+    assert_eq!(runs[0]["kwargs"]["config"]["recursion_limit"], 130);
+    let (status, _) = json_call(
+        &first,
+        "PATCH",
+        &format!("/assistants/{id}"),
+        Some(json!({"config": {"recursion_limit": 140}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let restarted = quantum_agent_api::app(configured(160)).await;
+    let (status, assistant) =
+        json_call(&restarted, "GET", &format!("/assistants/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(assistant["config"]["recursion_limit"], 160);
+    assert_eq!(assistant["context"], json!({"tenant": 160}));
+    assert_eq!(assistant["version"], version + 1);
+    let restarted_again = quantum_agent_api::app(configured(160)).await;
+    let (_, unchanged) =
+        json_call(&restarted_again, "GET", &format!("/assistants/{id}"), None).await;
+    assert_eq!(unchanged["version"], assistant["version"]);
+
+    let mut unconfigured = ServerConfig::in_memory(chain_registry());
+    unconfigured.meta = meta.clone();
+    let reset = quantum_agent_api::app(unconfigured).await;
+    let (status, reset_assistant) =
+        json_call(&reset, "GET", &format!("/assistants/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reset_assistant["config"], json!({}));
+    assert_eq!(reset_assistant["context"], json!({}));
+    assert_eq!(
+        reset_assistant["version"],
+        assistant["version"].as_i64().unwrap() + 1
+    );
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_server_owned_default_config_reconciles_on_restart() {
+    let Ok(admin) = std::env::var("LG_PG_URI") else {
+        eprintln!("LG_PG_URI not set: skipped");
+        return;
+    };
+    let name = format!("lgs_defaultcfg_{}", uuid::Uuid::new_v4().simple());
+    let (admin_client, connection) = tokio_postgres::connect(&admin, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    admin_client
+        .batch_execute(&format!("CREATE DATABASE {name}"))
+        .await
+        .unwrap();
+    unsafe { std::env::set_var("QUANTUM_AGENT_ALLOW_PG_CHANNEL", "true") };
+    let uri = format!("{}/{name}", admin.rsplit_once('/').unwrap().0);
+    let id = quantum_agent_api::state::default_assistant_id("chain");
+    let first = quantum_agent_api::app(
+        ServerConfig::postgres(configured_chain(130), &uri, 8)
+            .await
+            .unwrap(),
+    )
+    .await;
+    let (status, assistant) = json_call(&first, "GET", &format!("/assistants/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(assistant["config"]["recursion_limit"], 130);
+    let version = assistant["version"].as_i64().unwrap();
+    drop(first);
+    let restarted = quantum_agent_api::app(
+        ServerConfig::postgres(configured_chain(160), &uri, 8)
+            .await
+            .unwrap(),
+    )
+    .await;
+    let (status, updated) = json_call(&restarted, "GET", &format!("/assistants/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["config"]["recursion_limit"], 160);
+    assert_eq!(updated["context"], json!({"tenant": 160}));
+    assert_eq!(updated["version"], version + 1);
+    drop(restarted);
+    let unchanged = quantum_agent_api::app(
+        ServerConfig::postgres(configured_chain(160), &uri, 8)
+            .await
+            .unwrap(),
+    )
+    .await;
+    let (status, current) = json_call(&unchanged, "GET", &format!("/assistants/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(current["version"], updated["version"]);
+    drop(unchanged);
+    let reset = quantum_agent_api::app(
+        ServerConfig::postgres(chain_registry(), &uri, 8)
+            .await
+            .unwrap(),
+    )
+    .await;
+    let (status, reset_assistant) =
+        json_call(&reset, "GET", &format!("/assistants/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reset_assistant["config"], json!({}));
+    assert_eq!(reset_assistant["context"], json!({}));
+    assert_eq!(
+        reset_assistant["version"],
+        updated["version"].as_i64().unwrap() + 1
+    );
+    drop(reset);
+    let reset_again = quantum_agent_api::app(
+        ServerConfig::postgres(chain_registry(), &uri, 8)
+            .await
+            .unwrap(),
+    )
+    .await;
+    let (_, unchanged_reset) =
+        json_call(&reset_again, "GET", &format!("/assistants/{id}"), None).await;
+    assert_eq!(unchanged_reset["version"], reset_assistant["version"]);
+    drop(reset_again);
+    admin_client
+        .batch_execute(&format!("DROP DATABASE {name} WITH (FORCE)"))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

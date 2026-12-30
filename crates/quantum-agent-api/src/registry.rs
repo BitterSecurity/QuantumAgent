@@ -8,6 +8,7 @@ use std::sync::{
 use indexmap::IndexMap;
 use quantum_agent::errors::Fail;
 use quantum_agent::graph::Graph;
+use serde_json::Value;
 
 /// Per-run compile options a request can set (`interrupt_before` / `interrupt_after` of a run).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -87,6 +88,7 @@ impl GraphSlot {
 pub struct GraphRegistry {
     graphs: IndexMap<String, Arc<GraphSlot>>,
     descriptions: std::collections::HashMap<String, String>,
+    default_configs: std::collections::HashMap<String, Value>,
 }
 
 impl GraphRegistry {
@@ -195,6 +197,26 @@ impl GraphRegistry {
 
     pub fn descriptions(&self) -> std::collections::HashMap<String, String> {
         self.descriptions.clone()
+    }
+
+    /// Set the server-owned default assistant's config for an active graph.
+    /// HTTP clients still cannot mutate an active system default assistant.
+    pub fn set_default_config(&mut self, graph_id: &str, config: Value) -> Result<&mut Self, String> {
+        if !self.is_active(graph_id) {
+            return Err(format!("default assistant config requires an active graph: {graph_id}"));
+        }
+        let Some(object) = config.as_object() else {
+            return Err("default assistant config must be an object".into());
+        };
+        if object.get("configurable").is_some_and(|value| !value.is_object()) {
+            return Err("default assistant configurable must be an object".into());
+        }
+        self.default_configs.insert(graph_id.into(), config);
+        Ok(self)
+    }
+
+    pub(crate) fn default_config(&self, graph_id: &str) -> Option<&Value> {
+        self.default_configs.get(graph_id)
     }
 
     /// Active graph ids in registration order.

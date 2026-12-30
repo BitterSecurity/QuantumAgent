@@ -483,11 +483,22 @@ impl AppState {
         for gid in self.graphs.ids() {
             let id = default_assistant_id(&gid);
             let description = self.graph_descriptions.get(&gid).cloned();
+            let config = self
+                .graphs
+                .default_config(&gid)
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let context = config
+                .get("configurable")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             if let Some(a) = self.meta.assistant_get(&id).await? {
-                if a.description != description {
+                if a.description != description || a.config != config || a.context != context {
                     self.meta
                         .assistant_update(&id, &mut |a: &mut Assistant| {
                             a.description = description.clone();
+                            a.config = config.clone();
+                            a.context = context.clone();
                             true
                         })
                         .await?;
@@ -496,7 +507,7 @@ impl AppState {
             }
             let mut md = Map::new();
             md.insert("created_by".into(), json!("system"));
-            let a = new_assistant(id, gid.clone(), json!({}), json!({}), md, gid, description);
+            let a = new_assistant(id, gid.clone(), config, context, md, gid, description);
             let v = a.current_version();
             self.meta.assistant_create(a, vec![v]).await?;
         }

@@ -366,6 +366,12 @@ impl Setup {
         self.graphs.set_description(graph_id, description);
     }
 
+    /// Set the config that this server registers on an active graph's default assistant.
+    pub fn default_config(&mut self, graph_id: &str, config: serde_json::Value) -> Result<(), String> {
+        self.graphs.set_default_config(graph_id, config)?;
+        Ok(())
+    }
+
     /// `auth.path`: the custom auth.
     pub fn auth(&mut self, auth: crate::auth::Auth) {
         self.auth = Some(auth);
