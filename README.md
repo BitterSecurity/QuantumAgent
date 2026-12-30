@@ -1,4 +1,25 @@
-# Quantum Agent
+<!-- One drawing in adjoining slices, made by art/projects.js in BitterSecurity/.github. Keep the tags touching: whitespace between slices shows up as gaps. -->
+<p align="center"
+><a href="docs/RUNTIME_ARCHITECTURE.md"><picture><source media="(max-width: 760px)" srcset="assets/readme/quantum-agent-hero-compact.webp"><img align="top" src="assets/readme/quantum-agent-hero.webp" width="100%" alt="Quantum Agent by Bitter Security. Library. Stateful agents in Rust: graphs, checkpoints, interrupts, streaming and long-term stores."></picture></a
+><a href="docs/RUNTIME_ARCHITECTURE.md"><picture><source media="(max-width: 760px)" srcset="assets/readme/quantum-agent-nav-architecture-compact.webp"><img align="top" src="assets/readme/quantum-agent-nav-architecture.webp" width="20%" alt="Runtime architecture"></picture></a
+><a href="docs/CLI.md"><picture><source media="(max-width: 760px)" srcset="assets/readme/quantum-agent-nav-cli-compact.webp"><img align="top" src="assets/readme/quantum-agent-nav-cli.webp" width="20%" alt="CLI"></picture></a
+><a href="examples"><picture><source media="(max-width: 760px)" srcset="assets/readme/quantum-agent-nav-examples-compact.webp"><img align="top" src="assets/readme/quantum-agent-nav-examples.webp" width="20%" alt="Examples"></picture></a
+><a href="CHAGELOG.md"><picture><source media="(max-width: 760px)" srcset="assets/readme/quantum-agent-nav-changes-compact.webp"><img align="top" src="assets/readme/quantum-agent-nav-changes.webp" width="20%" alt="Changes"></picture></a
+><a href="https://discord.gg/TZUYsZgrRG"><picture><source media="(max-width: 760px)" srcset="assets/readme/quantum-agent-nav-discord-compact.webp"><img align="top" src="assets/readme/quantum-agent-nav-discord.webp" width="20%" alt="Discord"></picture></a
+><a href="#persist-graph-state"><picture><source media="(max-width: 760px)" srcset="assets/readme/quantum-agent-about-compact.webp"><img align="top" src="assets/readme/quantum-agent-about.webp" width="100%" alt="Pause it. Look back. Pick it up again. The graph keeps its state between runs. Inspired by LangGraph, written in Rust."></picture></a
+><a href="examples/graph/src/bin/quickstart.rs"><picture><source media="(max-width: 760px)" srcset="assets/readme/quantum-agent-loop-compact.webp"><img align="top" src="assets/readme/quantum-agent-loop.webp" width="100%" alt="The agent loop: your input goes to the agent, which calls the model. It calls tools and reads the results until it has an answer."></picture></a
+><a href="examples/graph/src/bin"><picture><source media="(max-width: 760px)" srcset="assets/readme/quantum-agent-features-compact.webp"><img align="top" src="assets/readme/quantum-agent-features.webp" width="100%" alt="What you get"></picture></a
+><a href="examples/graph/src/bin/persistence.rs"><picture><source media="(max-width: 760px)" srcset="assets/readme/quantum-agent-state-compact.webp"><img align="top" src="assets/readme/quantum-agent-state.webp" width="50%" alt="Saved state: keep each thread in memory, SQLite or PostgreSQL, and replay it from any checkpoint"></picture></a
+><a href="examples/graph/src/bin/interrupts.rs"><picture><source media="(max-width: 760px)" srcset="assets/readme/quantum-agent-approval-compact.webp"><img align="top" src="assets/readme/quantum-agent-approval.webp" width="50%" alt="Human approval: a node can stop and ask. Resume the same thread once you have the answer."></picture></a
+><a href="examples/graph/src/bin/streaming.rs"><picture><source media="(max-width: 760px)" srcset="assets/readme/quantum-agent-streaming-compact.webp"><img align="top" src="assets/readme/quantum-agent-streaming.webp" width="50%" alt="Live streaming: receive updates, custom events, model tokens and full state while the graph runs"></picture></a
+><a href="docs/AG-UI.md"><picture><source media="(max-width: 760px)" srcset="assets/readme/quantum-agent-agui-compact.webp"><img align="top" src="assets/readme/quantum-agent-agui.webp" width="50%" alt="Web and desktop apps: the API server streams registered graphs to AG-UI clients over server-sent events"></picture></a
+><a href="#run-your-first-graph"><picture><source media="(max-width: 760px)" srcset="assets/readme/quantum-agent-start-compact.webp"><img align="top" src="assets/readme/quantum-agent-start.webp" width="100%" alt="Run it offline: a first graph and a server for web apps, without a model key. The commands can be copied from the text below."></picture></a
+><a href="crates"><picture><source media="(max-width: 760px)" srcset="assets/readme/quantum-agent-crates-compact.webp"><img align="top" src="assets/readme/quantum-agent-crates.webp" width="100%" alt="Take what you need. Separate crates for the runtime, language models, agent harness, SQLite, PostgreSQL, API server, SDK and CLI. Rust 1.100 or newer."></picture></a
+><a href="CONTRIBUTING.md"><picture><source media="(max-width: 760px)" srcset="assets/readme/quantum-agent-contribute-compact.webp"><img align="top" src="assets/readme/quantum-agent-contribute.webp" width="33.333%" alt="Contribute"></picture></a
+><a href="SECURITY.md"><picture><source media="(max-width: 760px)" srcset="assets/readme/quantum-agent-report-compact.webp"><img align="top" src="assets/readme/quantum-agent-report.webp" width="33.333%" alt="Report a vulnerability"></picture></a
+><a href="examples"><picture><source media="(max-width: 760px)" srcset="assets/readme/quantum-agent-examples-compact.webp"><img align="top" src="assets/readme/quantum-agent-examples.webp" width="33.333%" alt="Examples"></picture></a
+><a href="crates/quantum-agent-api/NOTICE"><picture><source media="(max-width: 760px)" srcset="assets/readme/quantum-agent-legal-compact.webp"><img align="top" src="assets/readme/quantum-agent-legal.webp" width="100%" alt="MIT. The API crate also contains Apache-2.0 and Elastic-2.0 files. Read its notice before hosting it."></picture></a
+></p>
 
 Quantum Agent is a Rust framework for building stateful agents. It provides graphs, checkpoints, interrupts, streaming, a functional API, long-term stores, and tools. Applications can define their own graph nodes and tools in Rust.
 
@@ -8,40 +29,13 @@ This repository contains the runtime, API server, SDK, CLI, and graph building b
 
 Rust 1.100 or later is required.
 
-## Install
-
-Version 0.0.5 is not on crates.io yet. The packages there are 0.0.1, or 0.0.3 for the harness, and do not match this README. Until 0.0.5 is published, take the crates you need from this repository, all at the same revision:
-
-```toml
-[dependencies]
-quantum-agent = { git = "https://github.com/BitterSecurity/quantum-agent", rev = "b6926ed6297987dfe7982e6ee8f3e273f1bee406" }
-# Messages, tools, chat models, ToolNode, and tools_condition.
-quantum-agent-llm = { git = "https://github.com/BitterSecurity/quantum-agent", rev = "b6926ed6297987dfe7982e6ee8f3e273f1bee406" }
-# Add this crate for SqliteSaver. For PostgreSQL, use quantum-agent-checkpoint-postgres.
-quantum-agent-checkpoint-sqlite = { git = "https://github.com/BitterSecurity/quantum-agent", rev = "b6926ed6297987dfe7982e6ee8f3e273f1bee406" }
-# Add this crate for create_quantum_agent and the harness middleware.
-# quantum-agent-harness = { git = "https://github.com/BitterSecurity/quantum-agent", rev = "b6926ed6297987dfe7982e6ee8f3e273f1bee406" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-```
-
-- Rust 1.100 or newer is required.
-- This repository's `.cargo/config.toml` sets `LIBSQLITE3_FLAGS=-DHAVE_FDATASYNC=1`. Cargo does not apply that setting to downstream projects. Add the same `[env]` setting to your project's `.cargo/config.toml` if you need the same SQLite build.
-
-The HTTP server is the `quantum-agent-api` crate. Add it the same way. Install the
-project CLI from this repository. It uses Unix process APIs and does not build on
-Windows:
-
-```sh
-cargo install --git https://github.com/BitterSecurity/quantum-agent quantum-agent-cli --locked
-```
-
-The [CLI guide](docs/CLI.md) covers its commands and configuration.
-
 ## Run your first graph
 
 The `agent` node calls a model, `tools_condition` routes tool calls to `ToolNode`, and `tools` returns to `agent`. `GenericFakeChatModel` returns fixed responses, so the example runs without a network connection.
+
+<details>
+<summary><b>Show the code</b></summary>
+<br>
 
 ```rust
 use std::sync::Arc;
@@ -115,13 +109,50 @@ async fn main() -> Result<(), Fail> {
 }
 ```
 
+</details>
+
 The code above is [examples/graph/src/bin/quickstart.rs](examples/graph/src/bin/quickstart.rs). Run `cargo run -p quantum-agent-examples --bin quickstart`. It prints `It is sunny in Seoul.`
 
 For a real model, enable `features = ["openai"]` on `quantum-agent-llm`. Wrap `openai::ChatOpenAi::new(OpenAiConfig::new(base_url, model))?` in an `Arc` and pass it as the model. `init_model::init_chat_model("openai:<model-name>", None)` reads `OPENAI_API_KEY` and `OPENAI_BASE_URL` from the environment.
 
 The [`quantum-agent-harness`](crates/quantum-agent-harness/) crate provides `create_quantum_agent` for ready-made agents. It follows the same 0.0.5 release version as the other workspace crates.
 
-## Persist graph state
+## Install
+
+Version 0.0.5 is not on crates.io yet. The packages there are 0.0.1, or 0.0.3 for the harness, and do not match this README. Until 0.0.5 is published, take the crates you need from this repository, all at the same revision:
+
+```toml
+[dependencies]
+quantum-agent = { git = "https://github.com/BitterSecurity/quantum-agent", rev = "b6926ed6297987dfe7982e6ee8f3e273f1bee406" }
+# Messages, tools, chat models, ToolNode, and tools_condition.
+quantum-agent-llm = { git = "https://github.com/BitterSecurity/quantum-agent", rev = "b6926ed6297987dfe7982e6ee8f3e273f1bee406" }
+# Add this crate for SqliteSaver. For PostgreSQL, use quantum-agent-checkpoint-postgres.
+quantum-agent-checkpoint-sqlite = { git = "https://github.com/BitterSecurity/quantum-agent", rev = "b6926ed6297987dfe7982e6ee8f3e273f1bee406" }
+# Add this crate for create_quantum_agent and the harness middleware.
+# quantum-agent-harness = { git = "https://github.com/BitterSecurity/quantum-agent", rev = "b6926ed6297987dfe7982e6ee8f3e273f1bee406" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+- Rust 1.100 or newer is required.
+- This repository's `.cargo/config.toml` sets `LIBSQLITE3_FLAGS=-DHAVE_FDATASYNC=1`. Cargo does not apply that setting to downstream projects. Add the same `[env]` setting to your project's `.cargo/config.toml` if you need the same SQLite build.
+
+The HTTP server is the `quantum-agent-api` crate. Add it the same way. Install the
+project CLI from this repository. It uses Unix process APIs and does not build on
+Windows:
+
+```sh
+cargo install --git https://github.com/BitterSecurity/quantum-agent quantum-agent-cli --locked
+```
+
+The [CLI guide](docs/CLI.md) covers its commands and configuration.
+
+<details>
+<summary><b>Persist, interrupt and stream</b></summary>
+<br>
+
+### Persist graph state
 
 Pass a checkpointer and a thread ID to retain state between runs of the same thread. Use `get_state`, `get_state_history`, and `update_state` to inspect or change that state.
 
@@ -143,7 +174,7 @@ for (thread, line) in turns {
 
 [examples/graph/src/bin/persistence.rs](examples/graph/src/bin/persistence.rs) shows checkpoint history and replay from an earlier checkpoint. For SQLite, use `Saver::new(SqliteSaver::from_conn_string(path)?)` with `quantum_agent_checkpoint_sqlite::SqliteSaver`.
 
-## Human-in-the-loop
+### Human-in-the-loop
 
 Call `ctx.interrupt(value)` in a node to pause execution. Resume the same thread with `Input::Resume(answer)`.
 
@@ -162,7 +193,7 @@ builder.add_node("approval", |state: Approval, ctx: NodeCtx| async move {
 
 Read pending interrupts with `invoke_v2(…).await?.typed_interrupts()`. [examples/graph/src/bin/interrupts.rs](examples/graph/src/bin/interrupts.rs) shows the complete flow.
 
-## Stream graph output
+### Stream graph output
 
 Select modes in `RunOpts::stream` and pass a callback to `invoke` to receive events during execution.
 
@@ -181,7 +212,13 @@ let opts = RunOpts {
 
 A node emits `custom` events with `ctx.write(value)`. A model invoked with `ModelRequest::with_stream(&ctx)` emits tokens through `messages`. See [examples/graph/src/bin/streaming.rs](examples/graph/src/bin/streaming.rs).
 
-## Stream to web and desktop apps with AG-UI
+</details>
+
+<details>
+<summary><b>AG-UI for web and desktop apps</b></summary>
+<br>
+
+### Stream to web and desktop apps with AG-UI
 
 The API server exposes `POST /ag-ui/{assistant_id}` for graphs registered with a `messages` channel. It accepts an AG-UI `RunAgentInput` and streams AG-UI 1.0 lifecycle, text, tool, state, and custom events over HTTP SSE. The route uses the server's existing authentication and thread storage. Harness graphs registered with the same API server use this route too.
 
@@ -196,7 +233,13 @@ curl -N http://127.0.0.1:2024/ag-ui/echo \
 
 See [AG-UI integration](docs/AG-UI.md) for a JavaScript client, the event mapping, and supported input shapes. AG-UI currently requires a single API instance. The separate A2A route keeps its optional A2UI extension.
 
-## Examples
+</details>
+
+<details>
+<summary><b>Examples</b></summary>
+<br>
+
+### Examples
 
 All examples in `examples/` run without network access. `cargo test -p quantum-agent-examples` compares their output with `examples/graph/expected/`.
 
@@ -220,7 +263,13 @@ cargo run -p quantum-agent-examples --bin persistence
 
 [`examples/harness`](examples/harness/) contains examples built with `create_quantum_agent`, and [`examples/fs-agent`](examples/fs-agent/) compares a read-only file agent with its Deep Agents twin.
 
-## Benchmarks
+</details>
+
+<details>
+<summary><b>Archived benchmarks of an earlier runtime</b></summary>
+<br>
+
+### Benchmarks
 
 These numbers are not measurements of this repository. They compare Python LangGraph with an earlier Rust runtime whose source is not public. No W1 result of `benchmarks/server-load` on this code has been recorded. Do not cite the table as Quantum Agent's performance.
 
@@ -255,7 +304,13 @@ The archived comparison used the W1 agent on the LangGraph Agent Server API and 
 [All recorded results, including W2 and every result that does not favour the earlier runtime](benchmarks/README.md) · [Reproduce the W1 server benchmark on this repository](benchmarks/server-load/) · [Cost model](benchmarks/server-load/COST.md)
 <!-- benchmarks:end -->
 
-## Repository layout
+</details>
+
+<details>
+<summary><b>Repository layout and SDK checks</b></summary>
+<br>
+
+### Repository layout
 
 | Path | Content |
 |---|---|
@@ -307,6 +362,8 @@ the full procedure. SDK doctests are separate from this matrix.
 The API crate hosts compatible HTTP endpoints; applications can register their
 own graphs and tools. Known optional graphs can stay dormant until a host enables
 them; see [Runtime graph activation](docs/GRAPH_ACTIVATION.md).
+
+</details>
 
 ## Licenses
 
