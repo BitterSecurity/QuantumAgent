@@ -17,20 +17,16 @@ This guide describes the CLI on `main`. The published `quantum-agent-cli` 0.0.1 
 
 ## Install
 
-From crates.io:
-
-```sh
-cargo install quantum-agent-cli --version 0.0.5 --locked
-quantum-agent --version
-```
-
-From source:
+Install from source. Version 0.0.5 is not on crates.io yet:
 
 ```sh
 cargo install --git https://github.com/BitterSecurity/quantum-agent quantum-agent-cli --locked
+quantum-agent --version
 ```
 
-The two installs differ in one way. A binary built from a Git checkout, including `cargo install --git` and `cargo build` in a clone, records the commit of that checkout. `new` writes that commit into projects made from the built-in template. A binary installed from crates.io records no commit, so `new` writes the crates.io release of the CLI's own version, `quantum-agent = "=<version>"`. See [Choose the Quantum Agent source](#choose-the-quantum-agent-source).
+The CLI uses Unix process APIs and does not build on Windows.
+
+Once a matching version is on crates.io, the two installs will differ in one way. A binary built from a Git checkout, including `cargo install --git` and `cargo build` in a clone, records the commit of that checkout. `new` writes that commit into projects made from the built-in template. A binary installed from crates.io records no commit, so `new` writes the crates.io release of the CLI's own version, `quantum-agent = "=<version>"`. See [Choose the Quantum Agent source](#choose-the-quantum-agent-source).
 
 ## Create and run a project
 

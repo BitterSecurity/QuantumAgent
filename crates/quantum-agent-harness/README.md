@@ -15,11 +15,12 @@ Use Rust 1.100 or later. When upgrading from `0.0.1`, rename calls that use
 
 Add the crate to your `Cargo.toml`. The crate re-exports its Quantum Agent
 dependencies as `quantum_agent_harness::quantum_agent` and
-`quantum_agent_harness::quantum_agent_llm`.
+`quantum_agent_harness::quantum_agent_llm`. Version 0.0.5 is not on crates.io yet, so
+take it from the repository.
 
 ```toml
 [dependencies]
-quantum-agent-harness = "0.0.5"
+quantum-agent-harness = { git = "https://github.com/BitterSecurity/quantum-agent", rev = "b6926ed6297987dfe7982e6ee8f3e273f1bee406" }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```

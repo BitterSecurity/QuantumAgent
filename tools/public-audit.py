@@ -30,8 +30,13 @@ for raw in paths:
         findings.append(f"{path.relative_to(root)}: sensitive filename")
     if not path.is_file() or path.is_symlink():
         continue
-    content = path.read_bytes().decode("utf-8", errors="ignore")
+    data = path.read_bytes()
+    content = data.decode("utf-8", errors="ignore")
+    # Compressed images decode to stray Hangul. Every other check still covers them.
+    binary = b"\0" in data[:8000]
     for label, pattern in checks.items():
+        if binary and label == "Korean text":
+            continue
         if pattern.search(content):
             findings.append(f"{path.relative_to(root)}: {label}")
 
