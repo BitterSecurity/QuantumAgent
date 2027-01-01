@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Order threads with equal search values by descending thread ID in memory and wrapped metadata stores, matching PostgreSQL for canonical UUIDs. Tied results may change pages. No data migration is needed ([PR #71](https://github.com/BitterSecurity/QuantumAgent/pull/71)).
 - Update the CLI manifest reader to TOML 1.2.3. Existing project manifests require no conversion ([PR #38](https://github.com/BitterSecurity/QuantumAgent/pull/38)).
 - Update the isolated server load benchmark lockfile to Tokio 1.55.1, Serde 1.0.230, IndexMap 2.15.0 and UUID 1.30.0. No application upgrade or data migration is required ([PR #49](https://github.com/BitterSecurity/QuantumAgent/pull/49)).
 - Proposed `PgMeta::connect_existing` for metadata verification without automatic schema migrations. Missing, duplicate and unsupported migration histories are refused. Existing server startup behavior is unchanged ([PR #69](https://github.com/BitterSecurity/QuantumAgent/pull/69)).
