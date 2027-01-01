@@ -101,10 +101,19 @@ pub(crate) fn page_of<T>(rows: Vec<T>, offset: usize, limit: usize) -> (Vec<T>, 
 
 /// Sort records by a JSON field of their API shape, stable.
 pub(crate) fn sort_by_field<T>(rows: &mut [T], json: impl Fn(&T) -> Value, by: &str, desc: bool) {
+    rows.sort_by(|a, b| field_order(&json(a), &json(b), by, desc));
+}
+
+fn field_order(a: &Value, b: &Value, by: &str, desc: bool) -> std::cmp::Ordering {
+    let order = crate::api::cmp_json(a.get(by).unwrap_or(&Value::Null), b.get(by).unwrap_or(&Value::Null));
+    if desc { order.reverse() } else { order }
+}
+
+pub(crate) fn sort_threads(rows: &mut [Thread], q: &ThreadQuery) {
+    // Match thread_search_sql's descending tie-breaker in both directions before paging.
     rows.sort_by(|a, b| {
-        let (a, b) = (json(a), json(b));
-        let o = crate::api::cmp_json(a.get(by).unwrap_or(&Value::Null), b.get(by).unwrap_or(&Value::Null));
-        if desc { o.reverse() } else { o }
+        field_order(&a.to_json(), &b.to_json(), &q.sort_by, q.desc)
+            .then_with(|| b.thread_id.cmp(&a.thread_id))
     });
 }
 
@@ -400,7 +409,7 @@ pub trait MetaStore: Send + Sync {
     /// One page of matching threads in order, and whether more match after it.
     async fn thread_search(&self, q: &ThreadQuery) -> DbResult<(Vec<Thread>, bool)> {
         let mut rows: Vec<Thread> = self.thread_list().await?.into_iter().filter(|t| q.matches(t)).collect();
-        sort_by_field(&mut rows, Thread::to_json, &q.sort_by, q.desc);
+        sort_threads(&mut rows, q);
         Ok(page_of(rows, q.offset, q.limit))
     }
 

@@ -796,7 +796,7 @@ impl MetaStore for EncryptedMeta {
     // searches filter decrypted records
     async fn thread_search(&self, q: &ThreadQuery) -> DbResult<(Vec<Thread>, bool)> {
         let mut rows: Vec<Thread> = self.thread_list().await?.into_iter().filter(|t| q.matches(t)).collect();
-        crate::meta::sort_by_field(&mut rows, Thread::to_json, &q.sort_by, q.desc);
+        crate::meta::sort_threads(&mut rows, q);
         Ok(crate::meta::page_of(rows, q.offset, q.limit))
     }
     async fn thread_count(&self, q: &ThreadQuery) -> DbResult<usize> {
