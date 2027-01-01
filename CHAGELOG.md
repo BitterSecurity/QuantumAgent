@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Update the isolated server load benchmark lockfile to Tokio 1.55.1, Serde 1.0.230, IndexMap 2.15.0 and UUID 1.30.0. No application upgrade or data migration is required ([PR #49](https://github.com/BitterSecurity/QuantumAgent/pull/49)).
 - Proposed `PgMeta::connect_existing` for metadata verification without automatic schema migrations. Missing, duplicate and unsupported migration histories are refused. Existing server startup behavior is unchanged ([PR #69](https://github.com/BitterSecurity/QuantumAgent/pull/69)).
 - Install from Git in the README, CLI guide and harness README until 0.0.5 is published, because crates.io has no such version. State that the CLI does not build on Windows. Redesign the README as one linked page, and let the public source audit skip its Korean-text check for binary files ([PR #70](https://github.com/BitterSecurity/QuantumAgent/pull/70)).
 - Proposed server-owned config for active default assistants. A registered graph can set its default assistant config at startup, reconcile changes on restart, and clear stale config when removed while client PATCH remains restricted. Consumers can set per-graph recursion limits through the framework once they qualify a new source pin; Decepticon's current pin and WorkV1 compatibility are unchanged ([PR #68](https://github.com/BitterSecurity/QuantumAgent/pull/68); [Decepticon #2044](https://github.com/BitterSecurity/Decepticon/issues/2044)).
