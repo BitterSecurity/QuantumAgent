@@ -38,7 +38,7 @@ use quantum_agent::checkpoint::serde::encrypted::MetaCodec;
 use serde_json::{Map, Value, json};
 
 use crate::auth::AuthUser;
-use crate::meta::{AssistantQuery, DbResult, MetaStore, Modify, ModifyIf, SetLatest, ThreadQuery, Visible};
+use crate::meta::{AssistantQuery, DbResult, MetaStore, Modify, ModifyIf, SetLatest, ThreadQuery, ThreadUpdate, Visible};
 use crate::model::{Assistant, AssistantVersion, Cron, Run, Thread};
 use crate::state::{Sources, StoreSource};
 
@@ -711,6 +711,22 @@ impl MetaStore for EncryptedMeta {
     async fn thread_modify(&self, id: &str, f: Modify<'_, Thread>) -> DbResult<Option<Thread>> {
         enc_modify!(self, thread_modify, id, f, decrypt_thread, encrypt_thread)
     }
+    async fn thread_modify_if(&self, id: &str, f: ModifyIf<'_, Thread>) -> DbResult<ThreadUpdate> {
+        let mut wrapped = |t: &mut Thread| {
+            self.enc.decrypt_thread(t);
+            if !f(t) {
+                return false;
+            }
+            self.enc.encrypt_thread(t);
+            true
+        };
+        let mut result = self.inner.thread_modify_if(id, &mut wrapped).await?;
+        if let ThreadUpdate::Updated(t) = &mut result {
+            self.enc.decrypt_thread(t);
+        }
+        Ok(result)
+    }
+
     async fn thread_delete(&self, id: &str) -> DbResult<bool> {
         self.inner.thread_delete(id).await
     }

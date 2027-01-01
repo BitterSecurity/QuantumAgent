@@ -131,11 +131,19 @@ pub enum Claim {
 /// A mutation applied atomically to one stored record.
 pub type Modify<'a, T> = &'a mut (dyn FnMut(&mut T) + Send);
 
-/// Apply a change to a run if it is still the caller's (`false`: it is not; nothing is written).
+/// Apply a change conditionally. Returning false discards the entire change.
 pub type ModifyIf<'a, T> = &'a mut (dyn FnMut(&mut T) -> bool + Send);
 
 /// Whether the caller may see a record (a custom-auth filter).
 pub type Visible<'a, T> = &'a (dyn Fn(&T) -> bool + Send + Sync);
+
+/// Result of a conditional thread mutation under the storage lock.
+#[derive(Debug)]
+pub enum ThreadUpdate {
+    Updated(Box<Thread>),
+    Rejected,
+    Missing,
+}
 
 /// The outcome of [`MetaStore::assistant_set_latest`].
 #[derive(Debug)]
@@ -317,6 +325,16 @@ pub trait MetaStore: Send + Sync {
     }
     /// Apply `f` to the stored thread; the updated record, or `None` if it does not exist.
     async fn thread_modify(&self, id: &str, f: Modify<'_, Thread>) -> DbResult<Option<Thread>>;
+    /// Evaluate the condition and change on the same locked record. A rejected
+    /// change must not issue a write. The callback may be retried on transient
+    /// errors. External stores without atomic support must fail closed.
+    async fn thread_modify_if(
+        &self,
+        _id: &str,
+        _f: ModifyIf<'_, Thread>,
+    ) -> DbResult<ThreadUpdate> {
+        Err(DbError::new("conditional thread writes unsupported", false))
+    }
     /// Also deletes its crons.
     async fn thread_delete(&self, id: &str) -> DbResult<bool>;
     /// Store `t`, a new copy of thread `source`, and copy `source`'s checkpoints to it, in one
@@ -926,6 +944,19 @@ impl MetaStore for InMemoryMeta {
         let out = s.t.clone();
         s.pack();
         Ok(Some(out))
+    }
+
+    async fn thread_modify_if(&self, id: &str, f: ModifyIf<'_, Thread>) -> DbResult<ThreadUpdate> {
+        let mut threads = self.threads.lock().unwrap();
+        let Some(stored) = threads.get_mut(id) else {
+            return Ok(ThreadUpdate::Missing);
+        };
+        let mut t = stored.get();
+        if !f(&mut t) {
+            return Ok(ThreadUpdate::Rejected);
+        }
+        *stored = StoredThread::new(t.clone());
+        Ok(ThreadUpdate::Updated(Box::new(t)))
     }
 
     async fn thread_delete(&self, id: &str) -> DbResult<bool> {

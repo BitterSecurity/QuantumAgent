@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Individual thread GET responses now include a strong ETag. Clients can send it in If-Match on PATCH to prevent overwriting a newer conversation. A stale tag returns 412 without writing. No migration is required. External metadata stores must implement thread_modify_if to accept conditional writes ([PR #72](https://github.com/BitterSecurity/QuantumAgent/pull/72)).
 - Order threads with equal search values by descending thread ID in memory and wrapped metadata stores, matching PostgreSQL for canonical UUIDs. Tied results may change pages. No data migration is needed ([PR #71](https://github.com/BitterSecurity/QuantumAgent/pull/71)).
 - Update the CLI manifest reader to TOML 1.2.3. Existing project manifests require no conversion ([PR #38](https://github.com/BitterSecurity/QuantumAgent/pull/38)).
 - Update the isolated server load benchmark lockfile to Tokio 1.55.1, Serde 1.0.230, IndexMap 2.15.0 and UUID 1.30.0. No application upgrade or data migration is required ([PR #49](https://github.com/BitterSecurity/QuantumAgent/pull/49)).
