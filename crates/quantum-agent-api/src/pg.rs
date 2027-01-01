@@ -18,7 +18,7 @@ use tokio_postgres::Socket;
 use crate::tls::connect_tls_one;
 
 use crate::jsonfmt::dumps;
-use crate::meta::{AssistantQuery, Claim, DbError, DbResult, DefaultAssistantChange, During, MetaStore, Modify, ModifyIf, SetLatest, ThreadQuery, Visible};
+use crate::meta::{AssistantQuery, Claim, DbError, DbResult, DefaultAssistantChange, During, MetaStore, Modify, ModifyIf, SetLatest, ThreadQuery, ThreadUpdate, Visible};
 use crate::model::{Assistant, AssistantVersion, Cron, Run, RunStatus, Thread};
 
 #[path = "pg/assistant_journal.rs"]
@@ -1016,6 +1016,35 @@ impl PgMeta {
         Ok(Some(rec))
     }
 
+    async fn thread_modify_if_once(
+        &self,
+        id: &str,
+        f: ModifyIf<'_, Thread>,
+    ) -> DbResult<ThreadUpdate> {
+        let mut c = self.acquire().await?;
+        let tx = c.transaction().await?;
+        let st = tx
+            .prepare_cached(concat!(
+                "SELECT ",
+                thread_rec!(),
+                " FROM lgs_thread WHERE thread_id = $1 FOR UPDATE"
+            ))
+            .await?;
+        let Some(row) = tx.query_opt(&st, &[&id]).await? else {
+            return Ok(ThreadUpdate::Missing);
+        };
+        let mut t: Thread =
+            from_json(row.get(0)).ok_or_else(|| DbError::new("invalid thread record", false))?;
+        if !f(&mut t) {
+            return Ok(ThreadUpdate::Rejected);
+        }
+        let (data, vals) = thread_parts(&t);
+        let st = tx.prepare_cached(THREAD_UPSERT).await?;
+        tx.execute(&st, &[&id, &data, &vals]).await?;
+        tx.commit().await?;
+        Ok(ThreadUpdate::Updated(Box::new(t)))
+    }
+
     async fn assistant_create_once(&self, a: &Assistant, versions: &[AssistantVersion]) -> DbResult<()> {
         let mut c = self.acquire().await?;
         let tx = c.transaction().await?;
@@ -1526,6 +1555,13 @@ impl MetaStore for PgMeta {
             })
         })
         .await
+    }
+
+    async fn thread_modify_if(&self, id: &str, f: ModifyIf<'_, Thread>) -> DbResult<ThreadUpdate> {
+        retrying!(
+            "thread_modify_if",
+            self.thread_modify_if_once(id, &mut *f).await
+        )
     }
 
     async fn thread_delete(&self, id: &str) -> DbResult<bool> {

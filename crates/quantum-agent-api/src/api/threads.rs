@@ -1,10 +1,14 @@
 //! `/threads/*`: thread records and their state (checkpoints).
 
+mod condition;
+use condition::Condition;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
+
 use axum::response::Response;
 use bytes::Bytes;
 use quantum_agent::checkpoint::base::PruneStrategy;
@@ -17,7 +21,7 @@ use super::{as_answer, body_valid, field, py_int, field_i64, field_obj, field_st
 use crate::auth::passes;
 use crate::error::{ApiError, ApiResult};
 use crate::jsonfmt::{SnapCtx, lc, snapshot_json};
-use crate::meta::{DbResult, During, ThreadQuery};
+use crate::meta::{DbResult, During, ThreadQuery, ThreadUpdate};
 use crate::model::{Thread, ThreadStatus, ThreadTtl, contains, now, select_fields};
 use crate::runs::{copy_thread_data, delete_thread_data};
 use crate::state::{App, ReqAuth};
@@ -108,13 +112,23 @@ fn thread_taken(app: &App, id: &str) -> ApiError {
 }
 
 /// The thread `id` if the request may `action` it (custom auth filter), else 404.
-pub(crate) async fn authorized_thread(app: &App, who: &ReqAuth, id: &str, action: &str, extra: Value) -> ApiResult<Thread> {
+pub(crate) async fn authorized_thread(
+    app: &App,
+    who: &ReqAuth,
+    id: &str,
+    action: &str,
+    extra: Value,
+) -> ApiResult<Thread> {
     let mut value = json!({"thread_id": id});
     if let (Value::Object(m), Value::Object(e)) = (&mut value, extra) {
         m.extend(e);
     }
     let (filter, _) = app.authorize(who, "threads", action, value).await?;
-    let t = app.meta.thread_get(id).await?.ok_or_else(|| app.thread_missing(id))?;
+    let t = app
+        .meta
+        .thread_get(id)
+        .await?
+        .ok_or_else(|| app.thread_missing(id))?;
     if !passes(&t.metadata, filter.as_ref()) {
         return Err(app.thread_missing(id));
     }
@@ -122,49 +136,136 @@ pub(crate) async fn authorized_thread(app: &App, who: &ReqAuth, id: &str, action
 }
 
 /// 404 unless the thread exists and passes the request's custom auth filter, if it has one.
-pub(crate) async fn hidden_by_filter(app: &App, id: &str, filter: Option<&Map<String, Value>>) -> ApiResult<()> {
+pub(crate) async fn hidden_by_filter(
+    app: &App,
+    id: &str,
+    filter: Option<&Map<String, Value>>,
+) -> ApiResult<()> {
     if let Some(f) = filter
-        && !app.meta.thread_get(id).await?.is_some_and(|t| passes(&t.metadata, Some(f)))
+        && !app
+            .meta
+            .thread_get(id)
+            .await?
+            .is_some_and(|t| passes(&t.metadata, Some(f)))
     {
         return Err(app.thread_missing(id));
     }
     Ok(())
 }
 
-pub async fn get_one(State(app): State<App>, who: ReqAuth, Path(id): Path<String>) -> ApiResult<Response> {
+pub async fn get_one(
+    State(app): State<App>,
+    who: ReqAuth,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
     let id = resolve_thread_id(&app, &id).await?;
     let t = authorized_thread(&app, &who, &id, "read", json!({})).await?;
-    Ok(ok(as_answer(&app, t.to_json())))
+    let body = thread_body(&app, &t);
+    let tag = condition::etag(&body);
+    Ok(Response::builder()
+        .header("content-type", "application/json")
+        .header("etag", tag)
+        .body(axum::body::Body::from(body))
+        .expect("valid thread headers"))
 }
 
-pub async fn update(State(app): State<App>, who: ReqAuth, Path(id): Path<String>, body: Bytes) -> ApiResult<Response> {
+fn thread_body(app: &App, t: &Thread) -> String {
+    crate::jsonfmt::dumps(&as_answer(app, t.to_json()))
+}
+
+pub async fn update(
+    state: State<App>,
+    who: ReqAuth,
+    id: Path<String>,
+    body: Bytes,
+) -> ApiResult<Response> {
+    patch(state, who, id, HeaderMap::new(), body).await
+}
+
+pub async fn patch(
+    State(app): State<App>,
+    who: ReqAuth,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Response> {
     let id = resolve_thread_id(&app, &id).await?;
     let b = body_valid(&body, "ThreadPatch")?;
-    let (filter, value) = app.authorize(&who, "threads", "update", json!({"thread_id": id, "metadata": field_obj(&b, "metadata")})).await?;
+    let (filter, value) = app
+        .authorize(
+            &who,
+            "threads",
+            "update",
+            json!({"thread_id": id, "metadata": field_obj(&b, "metadata")}),
+        )
+        .await?;
     if let Some(f) = &filter
-        && !app.meta.thread_get(&id).await?.is_some_and(|t| crate::auth::filter_matches(&t.metadata, f))
+        && !app
+            .meta
+            .thread_get(&id)
+            .await?
+            .is_some_and(|t| crate::auth::filter_matches(&t.metadata, f))
     {
-        return Err(app.worded(ApiError::not_found_generic(), || format!("thread {id} not found")));
+        return Err(app.worded(ApiError::not_found_generic(), || {
+            format!("thread {id} not found")
+        }));
     }
-    let md = value.get("metadata").and_then(Value::as_object).cloned().unwrap_or_default();
+    let md = value
+        .get("metadata")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
     let ttl = match b.get("ttl") {
         None | Some(Value::Null) => None,
         Some(v) => ThreadTtl::parse(v).map_err(ApiError::unprocessable)?,
     };
-    let t = app
-        .meta
-        .thread_modify(&id, &mut |t: &mut Thread| {
-            t.metadata.extend(md.clone());
-            t.updated_at = now();
-            if let Some(ttl) = &ttl {
-                t.ttl = Some(ttl.clone());
-            } else if let Some(ttl) = &mut t.ttl {
-                ttl.refresh();
-            }
+    let mut apply = |t: &mut Thread| {
+        t.metadata.extend(md.clone());
+        t.updated_at = now();
+        if let Some(ttl) = &ttl {
+            t.ttl = Some(ttl.clone());
+        } else if let Some(ttl) = &mut t.ttl {
+            ttl.refresh();
+        }
+    };
+    let failure = || format!("failed to patch thread {id}");
+    let missing = || {
+        app.worded(ApiError::not_found_generic(), || {
+            format!("thread {id} not found")
         })
-        .await
-        .during(|| format!("failed to patch thread {id}"))?
-        .ok_or_else(|| app.worded(ApiError::not_found_generic(), || format!("thread {id} not found")))?;
+    };
+    let t = if let Some(condition) = Condition::parse(&headers)? {
+        let mut visible = false;
+        let result = app
+            .meta
+            .thread_modify_if(&id, &mut |t| {
+                // Check authorization again under the same lock as the mutation.
+                visible = passes(&t.metadata, filter.as_ref());
+                if !visible || !condition.matches(&thread_body(&app, t)) {
+                    return false;
+                }
+                apply(t);
+                true
+            })
+            .await
+            .during(failure)?;
+        match result {
+            ThreadUpdate::Updated(t) => *t,
+            ThreadUpdate::Rejected if visible => {
+                return Err(ApiError::new(
+                    StatusCode::PRECONDITION_FAILED,
+                    "Thread changed",
+                ));
+            }
+            _ => return Err(missing()),
+        }
+    } else {
+        app.meta
+            .thread_modify(&id, &mut apply)
+            .await
+            .during(failure)?
+            .ok_or_else(missing)?
+    };
     Ok(ok(as_answer(&app, t.to_json())))
 }
 

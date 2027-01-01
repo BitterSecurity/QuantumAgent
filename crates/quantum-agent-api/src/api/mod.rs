@@ -295,7 +295,7 @@ fn protected_routes(app: App) -> Router {
             .route("/threads/search", post(threads::search))
             .route("/threads/count", post(threads::count))
             .route("/threads/prune", post(threads::prune))
-            .route("/threads/{id}", get(threads::get_one).patch(threads::update).delete(threads::delete))
+            .route("/threads/{id}", get(threads::get_one).patch(threads::patch).delete(threads::delete))
             .route("/threads/{id}/copy", post(threads::copy))
             .route("/threads/{id}/state", get(threads::get_state).post(threads::update_state))
             .route("/threads/{id}/transcript", get(transcript::get))
