@@ -175,12 +175,12 @@ impl AesEax {
     /// `nonce + tag + ciphertext` of `buf[32..]`, encrypted in place; `buf[..32]` is
     /// overwritten with the nonce and the tag. One buffer, no copies of the payload.
     fn seal_in_place(&self, buf: &mut [u8]) -> Result<(), String> {
-        use eax::aead::{AeadInPlace, KeyInit};
+        use eax::aead::{AeadInOut, KeyInit};
         let nonce: [u8; 16] = uuid::Uuid::new_v4().into_bytes();
         let (head, body) = buf.split_at_mut(32);
         let tag: [u8; 16] = eax_with!(&self.key[..], |cipher: eax::Eax<_>| {
             cipher
-                .encrypt_in_place_detached((&nonce).into(), b"", body)
+                .encrypt_inout_detached((&nonce).into(), b"", body.into())
                 .map(|t| t.into())
                 .map_err(|e| e.to_string())
         })?;
@@ -215,7 +215,7 @@ impl Cipher for AesEax {
     }
 
     fn decrypt_owned(&self, name: &str, ciphertext: Vec<u8>) -> Result<Vec<u8>, (String, Vec<u8>)> {
-        use eax::aead::{AeadInPlace, KeyInit};
+        use eax::aead::{AeadInOut, KeyInit};
         if name != "aes" {
             return Err((format!("Unsupported cipher: {name}"), ciphertext));
         }
@@ -231,7 +231,14 @@ impl Cipher for AesEax {
             let (nonce, tag) = head.split_at(16);
             (|| {
                 eax_with!(&self.key[..], |cipher: eax::Eax<_>| {
-                    cipher.decrypt_in_place_detached(nonce.into(), b"", body, tag.into()).map_err(|e| e.to_string())
+                    cipher
+                        .decrypt_inout_detached(
+                            nonce.try_into().map_err(|_| "invalid nonce length")?,
+                            b"",
+                            body.into(),
+                            tag.try_into().map_err(|_| "invalid tag length")?,
+                        )
+                        .map_err(|e| e.to_string())
                 })
             })()
         };
@@ -246,7 +253,7 @@ impl Cipher for AesEax {
     }
 
     fn decrypt(&self, name: &str, ciphertext: &[u8]) -> Result<Vec<u8>, String> {
-        use eax::aead::{AeadInPlace, KeyInit};
+        use eax::aead::{AeadInOut, KeyInit};
         if name != "aes" {
             return Err(format!("Unsupported cipher: {name}"));
         }
@@ -257,7 +264,14 @@ impl Cipher for AesEax {
         let (tag, body) = rest.split_at(16);
         let mut buf = body.to_vec();
         eax_with!(&self.key[..], |cipher: eax::Eax<_>| {
-            cipher.decrypt_in_place_detached(nonce.into(), b"", &mut buf, tag.into()).map_err(|e| e.to_string())
+            cipher
+                .decrypt_inout_detached(
+                    nonce.try_into().map_err(|_| "invalid nonce length")?,
+                    b"",
+                    buf.as_mut_slice().into(),
+                    tag.try_into().map_err(|_| "invalid tag length")?,
+                )
+                .map_err(|e| e.to_string())
         })?;
         Ok(buf)
     }
@@ -1661,6 +1675,17 @@ mod tests {
         assert!(!is_transient(&fail("CheckpointSaverError", m)));
         assert!(is_transient(&fail("CheckpointSaverError", "db error: FATAL: terminating connection (SQLSTATE 57P01)")));
         assert!(is_transient(&fail("CheckpointSaverError", "db error: ERROR: x (SQLSTATE 23514) (connection closed)")));
+    }
+
+    #[test]
+    fn reads_checkpoint_from_eax_0_5() {
+        // Synthetic binary payload written by the previous checkpoint library (879ce0d).
+        let stored = [
+            95, 106, 105, 72, 0, 1, 77, 68, 139, 123, 54, 163, 227, 29, 129, 246, 59, 6, 185, 19,
+            40, 11, 22, 161, 98, 50, 179, 178, 58, 111, 168, 53, 154, 112, 108, 132,
+        ];
+        let codec = AesEax::new(&[42; 32]).unwrap();
+        assert_eq!(codec.decrypt("aes", &stored).unwrap(), [0, 255, 10, 13]);
     }
 
     #[test]
