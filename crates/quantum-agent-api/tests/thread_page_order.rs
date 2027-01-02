@@ -41,7 +41,18 @@ async fn check_pages(store: &dyn MetaStore) {
         q.offset = first.len();
         let (second, more) = store.thread_search(&q).await.unwrap();
         assert!(!more);
+        // Exactly 100 visible rows remain after skipping two. An extra
+        // inaccessible record must not imply another page.
+        q.offset = 2;
+        let (last, more) = store.thread_search(&q).await.unwrap();
+        assert_eq!(last.len(), 100);
+        assert!(!more, "full final page advertised a nonexistent row");
         first.extend(second);
+        assert!(
+            last.iter()
+                .zip(&first[2..])
+                .all(|(a, b)| a.thread_id == b.thread_id)
+        );
         let mut expected: Vec<_> = ids[..101].iter().rev().collect();
         expected.insert(if desc { 0 } else { 101 }, &ids[102]);
         assert_eq!(first.len(), expected.len());

@@ -1844,13 +1844,16 @@ impl MetaStore for PgMeta {
         self.list("SELECT COALESCE(c.doc, c.data::json) FROM lgs_cron c LEFT JOIN lgs_thread t USING (thread_id) ORDER BY c.seq", &[]).await
     }
 
-    /// As upstream's Postgres runtime: one statement, no count, more matches assumed when the
-    /// page is full, ties by `thread_id` desc.
+    /// Read one extra matching row in the same statement. A full final page
+    /// must not advertise a nonexistent next thread.
     async fn thread_search(&self, q: &ThreadQuery) -> DbResult<(Vec<Thread>, bool)> {
         let (full, params) = thread_search_sql(q);
-        let rows = self.query_json(&full, &params).await.during(|| "failed to search threads".into())?;
-        let more = q.limit > 0 && rows.len() == q.limit;
-        Ok((rows.iter().filter_map(stored).collect(), more))
+        let rows = self
+            .query_json(&full, &params)
+            .await
+            .during(|| "failed to search threads".into())?;
+        let more = rows.len() > q.limit;
+        Ok((rows.iter().take(q.limit).filter_map(stored).collect(), more))
     }
 
     async fn thread_count(&self, q: &ThreadQuery) -> DbResult<usize> {
@@ -2089,7 +2092,20 @@ fn thread_search_sql(q: &ThreadQuery) -> (String, Vec<Value>) {
         // `lgs_thread_created_idx` and `lgs_thread_status_created_idx` index
         _ => format!("(data->>'created_at') COLLATE \"C\" {dir}"),
     };
-    (format!("SELECT doc, data, vals FROM lgs_thread WHERE {sql} ORDER BY {order}, thread_id DESC LIMIT {} OFFSET {}", q.limit, q.offset), params)
+    // PostgreSQL LIMIT is signed. Preserve zero-sized probes and avoid
+    // overflowing the largest representable limit.
+    let fetch = if q.limit == 0 {
+        0
+    } else {
+        q.limit.saturating_add(1).min(i64::MAX as usize)
+    };
+    (
+        format!(
+            "SELECT doc, data, vals FROM lgs_thread WHERE {sql} ORDER BY {order}, thread_id DESC LIMIT {} OFFSET {}",
+            fetch, q.offset
+        ),
+        params,
+    )
 }
 
 fn thread_where(q: &ThreadQuery) -> (String, Vec<Value>) {
@@ -2602,7 +2618,7 @@ mod queue_tests {
     }
 
     #[tokio::test]
-    async fn a_search_reads_the_newest_thread_first_and_reports_more_when_the_page_is_full() {
+    async fn a_search_reads_the_newest_thread_first_and_reports_more_only_for_another_match() {
         let Some(db) = Db::new().await else { return eprintln!("LG_PG_URI not set: skipped") };
         let m = PgMeta::connect(&db.uri, 4).await.unwrap();
         let mut ids = Vec::new();
@@ -2615,8 +2631,12 @@ mod queue_tests {
         let search = |limit| ThreadQuery { status: Some("idle".into()), desc: true, limit, ..Default::default() };
         let (page, more) = m.thread_search(&search(2)).await.unwrap();
         assert_eq!((page.iter().map(|t| t.thread_id.clone()).collect::<Vec<_>>(), more), (vec![ids[0].clone(), ids[2].clone()], true));
-        assert!(m.thread_search(&search(3)).await.unwrap().1);
+        assert!(!m.thread_search(&search(3)).await.unwrap().1);
         assert!(!m.thread_search(&search(4)).await.unwrap().1);
+        let (empty, more) = m.thread_search(&search(0)).await.unwrap();
+        assert!(empty.is_empty() && !more);
+        let (all, more) = m.thread_search(&search(i64::MAX as usize)).await.unwrap();
+        assert_eq!((all.len(), more), (3, false));
     }
 
     #[tokio::test]
