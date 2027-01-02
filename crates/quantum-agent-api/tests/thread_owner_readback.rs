@@ -254,10 +254,32 @@ async fn memory_owner_readback() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_owner_readback_survives_new_server() {
-    let Ok(uri) = std::env::var("LG_PG_URI") else {
-        eprintln!("LG_PG_URI missing, skipping PostgreSQL owner readback");
+    let (Ok(admin), Ok(redis)) = (
+        std::env::var("LG_PG_URI"),
+        std::env::var("LG_REDIS_URI"),
+    ) else {
+        eprintln!("LG_PG_URI / LG_REDIS_URI missing, skipping production owner readback");
         return;
     };
+    // Each integration-test binary owns its deployment. A fresh database avoids
+    // unrelated Threads entering the owner-scoped pagination result, and a
+    // distinct Redis prefix avoids claiming another test's deployment channel.
+    let name = format!("qa_owner_{}", uuid::Uuid::new_v4().simple());
+    let (client, connection) = tokio_postgres::connect(&admin, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    client
+        .batch_execute(&format!("CREATE DATABASE {name}"))
+        .await
+        .unwrap();
+    let uri = format!("{}/{name}", admin.rsplit_once('/').unwrap().0);
+    // The other test in this binary is in memory and does not read Redis env.
+    // The deployment prefix stays the same for the two server instances below.
+    unsafe {
+        std::env::set_var("REDIS_URI", redis);
+        std::env::set_var("REDIS_KEY_PREFIX", format!("{name}:"));
+    }
     let first = ServerConfig::postgres(GraphRegistry::new(), &uri, 8)
         .await
         .unwrap()
