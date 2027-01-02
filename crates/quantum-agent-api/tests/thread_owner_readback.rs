@@ -1,6 +1,5 @@
 //! The Thread API keeps a saved conversation visible to its authenticated owner
 //! across a metadata edit, a page boundary, and a new server instance.
-mod common;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -13,8 +12,8 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use quantum_agent_api::{
-    App, AppState, Auth, AuthError, AuthUser, Handled, InMemoryMeta, MetaStore, ServerConfig,
-    model::Thread,
+    App, AppState, Auth, AuthError, AuthUser, GraphRegistry, Handled, InMemoryMeta, MetaStore,
+    ServerConfig, model::Thread,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -145,13 +144,15 @@ async fn exercise(app: &App, router: &Router) -> Seeded {
     assert_eq!(initial.status(), StatusCode::OK);
     let old_tag = initial.headers()["etag"].to_str().unwrap().to_owned();
     let original = json_body(initial).await;
+    assert_eq!(original["thread_id"], target);
     assert_eq!(original["metadata"]["title"], "same title");
     let state_uri = format!("{uri}/state");
     let state = call(router, "GET", &state_uri, Some("alice"), None, None).await;
     assert_eq!(state.status(), StatusCode::OK);
     let state = json_body(state).await;
-    assert!(state["checkpoint"].is_null());
-    assert!(state["checkpoint_id"].is_null());
+    assert_eq!(state.get("checkpoint"), Some(&Value::Null));
+    assert_eq!(state.get("checkpoint_id"), Some(&Value::Null));
+    assert!(state.get("values").is_some_and(Value::is_object));
     assert_eq!(
         call(router, "GET", &state_uri, Some("bob"), None, None)
             .await
@@ -240,7 +241,7 @@ async fn exercise(app: &App, router: &Router) -> Seeded {
 #[tokio::test]
 async fn memory_owner_readback() {
     let store: Arc<dyn MetaStore> = Arc::new(InMemoryMeta::default());
-    let mut config = ServerConfig::in_memory(common::graphs()).with_auth(owner_auth());
+    let mut config = ServerConfig::in_memory(GraphRegistry::new()).with_auth(owner_auth());
     config.meta = store;
     let (app, routes) = AppState::build(config).await;
     let router = quantum_agent_api::api::router(app.clone(), routes);
@@ -257,7 +258,7 @@ async fn postgres_owner_readback_survives_new_server() {
         eprintln!("LG_PG_URI missing, skipping PostgreSQL owner readback");
         return;
     };
-    let first = ServerConfig::postgres(common::graphs(), &uri, 8)
+    let first = ServerConfig::postgres(GraphRegistry::new(), &uri, 8)
         .await
         .unwrap()
         .with_auth(owner_auth());
@@ -267,7 +268,7 @@ async fn postgres_owner_readback_survives_new_server() {
     drop(router);
     drop(app);
 
-    let second = ServerConfig::postgres(common::graphs(), &uri, 8)
+    let second = ServerConfig::postgres(GraphRegistry::new(), &uri, 8)
         .await
         .unwrap()
         .with_auth(owner_auth());
@@ -277,7 +278,9 @@ async fn postgres_owner_readback_survives_new_server() {
     let read = call(&router, "GET", &uri, Some("alice"), None, None).await;
     assert_eq!(read.status(), StatusCode::OK);
     assert_eq!(read.headers()["etag"].to_str().unwrap(), seeded.tag);
-    assert_eq!(json_body(read).await["metadata"]["title"], "updated");
+    let thread = json_body(read).await;
+    assert_eq!(thread["thread_id"], seeded.target);
+    assert_eq!(thread["metadata"]["title"], "updated");
     assert_eq!(
         call(&router, "GET", &uri, Some("bob"), None, None)
             .await
@@ -294,7 +297,9 @@ async fn postgres_owner_readback_survives_new_server() {
     )
     .await;
     assert_eq!(state.status(), StatusCode::OK);
-    assert!(json_body(state).await["checkpoint"].is_null());
+    let state = json_body(state).await;
+    assert_eq!(state.get("checkpoint"), Some(&Value::Null));
+    assert_eq!(state.get("checkpoint_id"), Some(&Value::Null));
     for id in seeded.ids {
         app.meta.thread_delete(&id).await.unwrap();
     }
