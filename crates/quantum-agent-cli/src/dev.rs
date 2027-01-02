@@ -347,6 +347,31 @@ pub fn watch_project(p: &Project, stop: Arc<AtomicBool>, mut on_change: impl FnM
 }
 
 const CLOUDFLARED_VERSION: &str = "2025.2.1";
+/// sha256 of the release binaries for this version (verified after download).
+/// Keys: (os, arch, file). `None` skips verification (unknown/overridden version).
+fn cloudflared_sha256(version: &str) -> Option<(&'static str, &'static str)> {
+    if version != CLOUDFLARED_VERSION {
+        return None;
+    }
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let file: &'static str = match (os, arch) {
+        ("linux", "x86_64") => "cloudflared-linux-amd64",
+        ("linux", "aarch64") => "cloudflared-linux-arm64",
+        ("linux", "x86") => "cloudflared-linux-386",
+        ("macos", "x86_64") => "cloudflared-darwin-amd64.tgz",
+        ("macos", "aarch64") => "cloudflared-darwin-arm64.tgz",
+        _ => return None,
+    };
+    // sha256 of the cloudflared 2025.2.1 release assets (verified with sha256sum)
+    const SUMS: [(&str, &str); 5] = [
+        ("cloudflared-linux-amd64", "afdfadd1ef552e66bffc35246fe30a9bd578356d2d386de95585ccfc432472b8"),
+        ("cloudflared-linux-arm64", "6d5c61975668e963921db12faf9af7e34c9aa2ba4a3e5b95457c144e1494bf05"),
+        ("cloudflared-linux-386", "18c8266009bdfd789d8ff1be413244584040301f277928209e8d48c99a0bd92d"),
+        ("cloudflared-darwin-amd64.tgz", "1ef8e2dab7fe4932a3a72b053b38ea4f1ee63a2941780ecfaf8401218bc38748"),
+        ("cloudflared-darwin-arm64.tgz", "a4dbe2adc1fb1731b2de65b44354f8a813892f608952fbbbee9ff2881cbe7e9d"),
+    ];
+    SUMS.iter().find(|(f, _)| *f == file).map(|&(_, s)| (file, s))
+}
 
 /// `cloudflared`: on `PATH`, else downloaded to `~/.quantum-agent/cloudflared/<version>/` (upstream's
 /// `ensure_cloudflared`; `QUANTUM_AGENT_CLOUDFLARED_VERSION` overrides the version).
@@ -379,6 +404,16 @@ fn ensure_cloudflared() -> Result<PathBuf> {
         let st = Command::new("curl").args(["-fsSL", "--retry", "3", "-o"]).arg(&dl).arg(&url).status().context("curl is needed to download cloudflared")?;
         if !st.success() {
             bail!("cannot download {url}");
+        }
+        // verify the download against the pinned sha256 before installing it
+        if let Some((_, want)) = cloudflared_sha256(&version) {
+            let got = Command::new("sha256sum").arg(&dl).output().ok()
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .and_then(|s| s.split_whitespace().next().map(str::to_string));
+            match got {
+                Some(got) if got == want => {}
+                other => bail!("sha256 mismatch for {file}: expected {want}, got {}", other.unwrap_or_else(|| "<sha256sum unavailable>".into())),
+            }
         }
         if archive {
             let st = Command::new("tar").arg("-xzf").arg(&dl).arg("-C").arg(&dir).arg("cloudflared").status()?;

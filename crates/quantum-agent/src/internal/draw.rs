@@ -904,6 +904,8 @@ pub fn render_mermaid_png_local(mermaid: &str, o: &MermaidLocalOpts) -> Result<V
 impl DrawGraph {
     /// `draw_mermaid_png(draw_method=API)`: render through Mermaid.INK (10 s per request; 5xx
     /// and connection errors retried `max_retries` times with jittered exponential backoff).
+    /// The graph text travels base64-encoded in the URL — see `render_mermaid_png` for the
+    /// privacy note (all labels reach mermaid.ink unless `base_url` points elsewhere).
     pub async fn draw_mermaid_png(&self, opts: &MermaidOpts, png: &MermaidPngOpts) -> Result<Vec<u8>, Fail> {
         let mermaid = self.draw_mermaid_with(&MermaidOpts { with_styles: true, ..opts.clone() })?;
         render_mermaid_png(&mermaid, png).await
@@ -927,6 +929,11 @@ impl Default for MermaidPngOpts {
 }
 
 /// Fetch a PNG for Mermaid syntax from Mermaid.INK (`_render_mermaid_using_api`).
+///
+/// NOTE (privacy): the whole graph text is base64-encoded into the request URL, so
+/// every label in the graph (node names, tags — potentially internal hostnames,
+/// service names, ids) is sent to mermaid.ink, a third-party public service. Point
+/// `MermaidPngOpts::base_url` at a self-hosted renderer to keep the content local.
 #[cfg(feature = "mermaid-png")]
 pub async fn render_mermaid_png(mermaid: &str, o: &MermaidPngOpts) -> Result<Vec<u8>, Fail> {
     let base = o.base_url.clone().unwrap_or_else(|| "https://mermaid.ink".into());

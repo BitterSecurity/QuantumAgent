@@ -307,14 +307,46 @@ pub fn payload(run: Value, status: &str, started: &str, ended: &str, values: Opt
 }
 
 /// The webhook client: connect timeout 5 s, request 30 s, at most 5 redirects.
+/// Redirects are followed manually so that EVERY hop is re-validated by `validate()` —
+/// the default `Policy::limited(5)` would let an external host 302 into an internal IP
+/// (SSRF bypass). Callers must use `send()`, which drives this client.
 pub fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent(concat!("quantum-agent-api/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::limited(5))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap_or_default()
+}
+
+/// Follow up to 5 redirects, re-validating each hop against `p` (the first URL is already
+/// validated by the caller). A hop whose target fails validation aborts the whole request.
+async fn send_validated(client: &reqwest::Client, p: &WebhookPolicy, url: &str, body: &str, headers: &[(String, String)]) -> reqwest::Result<reqwest::StatusCode> {
+    let mut target = url.to_string();
+    for _ in 0..=5 {
+        let mut req = client.post(&target).header(reqwest::header::CONTENT_TYPE, "application/json").body(body.to_string());
+        for (k, v) in headers {
+            req = req.header(k, v);
+        }
+        let resp = req.send().await?;
+        let status = resp.status();
+        if !status.is_redirection() {
+            return Ok(status);
+        }
+        let Some(loc) = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()).map(str::to_string) else {
+            return Ok(status);
+        };
+        let Ok(next) = url::Url::parse(&target).and_then(|base| base.join(&loc)) else {
+            return Ok(status);
+        };
+        if let Err(e) = validate(next.as_str(), p).await {
+            tracing::warn!(webhook = %target, redirect = %next, error = %e.detail, "webhook redirect target refused; not following");
+            return Ok(status);
+        }
+        target = next.to_string();
+    }
+    Ok(reqwest::StatusCode::from_u16(308).expect("308 is valid"))
 }
 
 /// `wait_exponential_jitter()` before retry `n` (1-based): `2^(n-1)` s plus up to 1 s.
@@ -374,11 +406,7 @@ pub async fn send(client: &reqwest::Client, own: Option<&quantum_agent_sdk::Loop
                 }
             }
             None => {
-                let mut req = client.post(url).header(reqwest::header::CONTENT_TYPE, "application/json").body(text.clone());
-                for (k, v) in &p.headers {
-                    req = req.header(k, v);
-                }
-                req.send().await.map(|r| r.status()).map_err(|e| {
+                send_validated(client, p, url, &text, &p.headers).await.map_err(|e| {
                     let retriable = e.is_timeout() || e.is_connect() || e.is_request();
                     (e.to_string(), retriable)
                 })
